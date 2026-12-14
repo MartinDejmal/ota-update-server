@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import OperationalError
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -120,7 +120,19 @@ def install_api_contract(app: FastAPI) -> None:
     app.add_middleware(ContractMiddleware)
 
     @app.exception_handler(APIError)
-    async def domain_error(request: Request, exc: APIError) -> JSONResponse:
+    async def domain_error(request: Request, exc: APIError) -> Response:
+        if request.url.path.startswith("/admin") and "text/html" in request.headers.get(
+            "accept", ""
+        ):
+            from app.security.admin import templates
+
+            return templates.TemplateResponse(
+                request,
+                "error.html",
+                {"code": exc.code, "status": exc.status_code},
+                status_code=exc.status_code,
+                headers={"Cache-Control": "no-store", **exc.headers},
+            )
         response = error_response(exc.status_code, exc.code, request.state.trace_id, exc.message)
         response.headers.update(exc.headers)
         return response

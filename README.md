@@ -26,6 +26,12 @@ Pro původní databázi prototypu není připravený automatický konvertor. Zas
 
 `GET /health/live` ověřuje proces, `GET /health/ready` kontroluje schéma i zapisovatelnost storage. Nekompatibilní databáze zabrání startu serveru. Výměna kontejneru zachová data.
 
+## Webová správa
+
+Po přihlášení na `/admin/login` otevřete **Stanice**, **Firmware** nebo **Nasazení**. [Průvodce prvním přiřazením](docs/device-onboarding.md) popisuje registraci, jednorázový token a ověření nabídky. Detail stanice zobrazuje kontakty, přenosy a výsledky v časovém pásmu `DISPLAY_TIMEZONE`. Správa vyžaduje JavaScript.
+
+Při přechodu z etapy 4 zálohujte data a před spuštěním nové verze proveďte `docker compose run --rm ota-server db upgrade`. Migrace `0004_history_indexes` přidává indexy historie. Na existující instalaci správce znovu nezakládejte.
+
 ## Lokální vývoj a kontroly
 
 Projekt používá Python 3.12.12 a uv 0.13.15. Závislosti jsou připnuté v `uv.lock`.
@@ -35,9 +41,12 @@ uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy app
+uv run playwright install chromium
 uv run pytest
 bash tests/smoke-compose.sh
 ```
+
+Prohlížečový test spouští dočasný server na loopbacku. S nainstalovaným Chrome můžete místo instalace Chromia nastavit `OTA_BROWSER_CHANNEL=chrome`. Bez dostupného prohlížeče se tento test lokálně přeskočí, v CI je povinný.
 
 Pro lokální server nastavte `DATA_DIR` a `PUBLIC_BASE_URL`, potom spusťte `uv run ota-server db upgrade` a `uv run ota-server serve --host 127.0.0.1`. Testovací sada používá izolované adresáře. Compose smoke test vytváří vlastní projekt a po ověření maže pouze jeho dočasné kontejnery a volume.
 

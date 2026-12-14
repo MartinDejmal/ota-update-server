@@ -13,7 +13,9 @@ docker compose up --detach --wait
 docker compose exec -T ota-server python -c 'import os; assert os.getuid() == 10001'
 docker compose exec -T ota-server ota-server healthcheck --url http://127.0.0.1:8000/health/ready
 docker compose exec -T -w /tmp ota-server python -c 'from urllib.request import urlopen; assert urlopen("http://127.0.0.1:8000/admin/login").status == 200'
+docker compose exec -T -w /tmp ota-server python -c 'from urllib.request import urlopen; assert b"function api(" in urlopen("http://127.0.0.1:8000/admin/static/admin.js").read()'
 docker compose exec -T ota-server python -c 'from pathlib import Path; Path("/data/persistence-probe").write_text("persistent")'
 docker compose up --detach --force-recreate --wait
+docker compose exec -T -w /tmp ota-server python -c 'from urllib.request import urlopen; assert b"function api(" in urlopen("http://127.0.0.1:8000/admin/static/admin.js").read()'
 docker compose exec -T ota-server python -c 'from pathlib import Path; assert Path("/data/persistence-probe").read_text() == "persistent"'
 docker compose exec -T ota-server ota-server healthcheck --url http://127.0.0.1:8000/health/ready

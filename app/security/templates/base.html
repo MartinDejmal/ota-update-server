@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="cs" data-zone="{{ zone }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Správa{% endblock %} · OTA server</title>
+<link rel="stylesheet" href="/admin/static/admin.css">
+<script defer src="/admin/static/admin.js"></script>
+{% block scripts %}{% endblock %}
+</head>
+<body>
+<header><div class="shell">
+<a class="brand" href="/admin"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#50e0be"/><path d="M7 17h4l3-9 4 16 3-10 2 3h3" stroke="#092e38" stroke-width="2.4" stroke-linejoin="round"/></svg>OTA server</a>
+<nav aria-label="Správa">
+{% for key,path,label in [('devices','/admin','Stanice'),('releases','/admin/releases','Firmware'),('deployments','/admin/deployments','Nasazení')] %}
+<a href="{{ path }}"{% if active == key %} aria-current="page"{% endif %}>{{ label }}</a>
+{% endfor %}
+</nav>
+<form method="post" action="/admin/logout"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>Odhlásit se</button></form>
+</div></header>
+<main class="shell">
+<noscript>Pro správu zařízení zapněte JavaScript.</noscript>
+<div id="notice" role="status" hidden></div>
+{% block content %}{% endblock %}
+</main>
+<footer class="shell">OTA server &nbsp; / &nbsp; {{ zone }}</footer>
+</body></html>

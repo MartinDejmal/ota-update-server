@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Vydání firmwaru{% endblock %}
+{% block content %}
+<div id="releases-page" data-release-id="{{ release_id or '' }}">
+  <div id="catalog-view"{% if release_id %} hidden{% endif %}>
+    <div class="page-head"><h1>Vydání firmwaru</h1><a href="#upload" class="button">Nahrát vydání</a></div>
+    <form id="release-filters" class="filters card">
+      <label>Produkt<input name="product" maxlength="64" pattern="[A-Za-z0-9._\-]+"></label>
+      <label>Revize hardwaru<input name="hardware_revision" maxlength="64" pattern="[A-Za-z0-9._\-]+"></label>
+      <label>Stav<select name="state"><option value="">Všechny</option><option value="available">V nabídce</option><option value="withdrawn">Stažené z nabídky</option></select></label>
+      <button type="submit">Filtrovat</button>
+    </form>
+    <div id="release-list" aria-live="polite"><p>Načítání vydání…</p></div>
+    <button id="release-more" class="secondary" type="button" hidden>Načíst další</button>
+    <section id="upload" class="card">
+      <h2>Nahrát vydání</h2>
+      <p class="muted">Nahrajte kompletní aplikační obraz ESP (.bin). Server ověří obraz, vypočítá velikost a SHA-256. Verze musí odpovídat verzi v obrazu.</p>
+      <form id="release-upload" class="stack">
+        <div class="grid">
+          <label>Produkt<input name="product" required maxlength="64" pattern="[A-Za-z0-9._\-]+"></label>
+          <label>Revize hardwaru<input name="hardware_revision" required maxlength="64" pattern="[A-Za-z0-9._\-]+"></label>
+          <label>Čip<input name="chip" required maxlength="64" pattern="[A-Za-z0-9._\-]+" placeholder="esp32"></label>
+          <label>Rozložení OTA<input name="ota_layout" required maxlength="64" pattern="[A-Za-z0-9._\-]+"></label>
+          <label>Profil podpisu<input name="signing_profile" required maxlength="64" pattern="[A-Za-z0-9._\-]+"></label>
+          <label>Build<input name="build" type="number" required min="1" max="2147483647" step="1"></label>
+          <label>Verze<input name="version" required maxlength="64"></label>
+          <label>Soubor firmwaru<input name="file" type="file" required accept=".bin,application/octet-stream"></label>
+        </div>
+        <p class="muted">Identifikátory kompatibility používají písmena A–Z, číslice, tečku, podtržítko a pomlčku. Produkt a build musí tvořit jedinečnou dvojici.</p>
+        <label>Poznámky<textarea name="notes" maxlength="4096" rows="3"></textarea></label>
+        <div><button type="submit">Nahrát firmware</button></div>
+      </form>
+    </section>
+  </div>
+  <section id="release-detail"{% if not release_id %} hidden{% endif %}>
+    <div class="page-head"><h1>Detail vydání</h1><a href="/admin/releases">Všechna vydání</a></div>
+    <div id="release-summary" aria-live="polite"><p>Načítání vydání…</p></div>
+    <div id="release-detail-actions" hidden>
+      <section class="card"><h2>Poznámky</h2><form id="release-notes" class="stack"><label>Poznámky k vydání<textarea name="notes" maxlength="4096" rows="5"></textarea></label><div><button type="submit">Uložit poznámky</button></div></form></section>
+      <section id="withdraw-section" class="card"><h2>Stáhnout z nabídky</h2>
+        <p>Stažení z nabídky zablokuje nové nabídky, zahájení pokusu a další požadavky na přenos. Již otevřený přenos může doběhnout; probíhající instalaci ve stanici nelze vzít zpět. Stanice může dál hlásit výsledek pokusu.</p>
+        <p>Tento krok je nevratný. Binární soubor a historie zůstávají uložené.</p>
+        <form id="release-withdraw" class="stack"><label>Důvod stažení<input name="reason" required maxlength="256"></label><div><button class="danger" type="submit">Stáhnout vydání z nabídky</button></div></form>
+      </section>
+    </div>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/admin/static/releases.js" defer></script>{% endblock %}

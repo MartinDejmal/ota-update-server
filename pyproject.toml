@@ -20,7 +20,14 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "httpx>=0.27,<1", "httpx2", "ruff>=0.9,<1", "mypy>=1.14,<2"]
+dev = [
+    "pytest>=8,<10",
+    "httpx>=0.27,<1",
+    "httpx2",
+    "ruff>=0.9,<1",
+    "mypy>=1.14,<2",
+    "playwright>=1.66.0",
+]
 
 [project.scripts]
 ota-server = "app.cli:main"

@@ -1,0 +1,8 @@
+<!doctype html><html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Požadavek se nezdařil · OTA server</title><link rel="stylesheet" href="/admin/static/admin.css"></head>
+<body class="login"><main class="card"><div class="eyebrow">OTA server · {{ status }}</div>
+{% if status in [401,403,429] %}
+<h1>Přihlášení je nutné</h1>
+<p>{% if code == 'invalid_credentials' %}Zkontrolujte uživatelské jméno a heslo.{% elif status == 429 %}Příliš mnoho pokusů. Zkuste to později.{% else %}Přihlaste se znovu a opakujte požadavek.{% endif %}</p>
+<a href="/admin/login">Přejít k přihlášení</a>
+{% else %}<h1>Stránku nelze zobrazit</h1><p>Zkontrolujte adresu a zadané filtry.</p><a href="/admin">Přehled stanic</a>{% endif %}</main></body></html>

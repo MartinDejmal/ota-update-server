@@ -176,15 +176,6 @@ def install_admin(app: FastAPI) -> None:
         response.delete_cookie(LOGIN_COOKIE, secure=True)
         return response
 
-    @app.get("/admin", include_in_schema=False, dependencies=[Depends(require_admin)])
-    def landing(request: Request):
-        return templates.TemplateResponse(
-            request,
-            "index.html",
-            {"csrf_token": request.cookies.get("__Host-ota_csrf", "")},
-            headers={"Cache-Control": "no-store"},
-        )
-
     @app.post("/admin/logout", include_in_schema=False)
     async def logout(
         request: Request, session: Annotated[AdminSession, Depends(require_admin_form)]

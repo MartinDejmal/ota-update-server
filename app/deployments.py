@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query, Request
 from pydantic import UUID4, BaseModel
 from sqlalchemy import and_, or_, select, text
+from sqlalchemy.orm import Session
 
 from app.db.models import AdminCredential, Deployment, Device, Release
 from app.errors import APIError
@@ -65,25 +66,40 @@ def deployment_response(deployment: Deployment) -> DeploymentResponse:
     return DeploymentResponse.model_validate(deployment, from_attributes=True)
 
 
+def assignment_check(
+    db: Session, device_id: UUID4, release_id: UUID4, directory: Path
+) -> tuple[Device, Release, str | None]:
+    device = db.get(Device, str(device_id))
+    release = db.get(Release, str(release_id))
+    if device is None or release is None:
+        raise APIError(404, "not_found")
+    active = db.scalar(
+        select(Deployment.id).where(
+            Deployment.device_id == device.id, Deployment.control_state == "active"
+        )
+    )
+    decision = (
+        "active_deployment_exists" if active else release_eligibility(device, release, directory)
+    )
+    return device, release, decision
+
+
 def add_deployment_admin_routes(router: APIRouter) -> None:
+    @router.get("/devices/{device_id}/eligibility")
+    def eligibility(request: Request, device_id: UUID4, release_id: UUID4) -> dict[str, str | None]:
+        with request.app.state.database.session() as db:
+            _, _, reason = assignment_check(
+                db, device_id, release_id, request.app.state.storage.firmware_dir
+            )
+            return {"reason": reason}
+
     @router.post("/deployments", status_code=201, response_model=DeploymentResponse)
     def create_deployment(request: Request, body: DeploymentCreate):
         with request.app.state.database.session() as db, db.begin():
             db.execute(text("BEGIN IMMEDIATE"))
-            device = db.get(Device, str(body.device_id))
-            release = db.get(Release, str(body.release_id))
-            if device is None or release is None:
-                raise APIError(404, "not_found")
-            if (
-                db.scalar(
-                    select(Deployment).where(
-                        Deployment.device_id == device.id, Deployment.control_state == "active"
-                    )
-                )
-                is not None
-            ):
-                raise APIError(409, "active_deployment_exists")
-            decision = release_eligibility(device, release, request.app.state.storage.firmware_dir)
+            device, release, decision = assignment_check(
+                db, body.device_id, body.release_id, request.app.state.storage.firmware_dir
+            )
             if decision is not None:
                 raise APIError(409, decision)
             credential = db.get(AdminCredential, 1)

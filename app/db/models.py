@@ -97,7 +97,10 @@ class Release(Identified, Compatibility, Base):
 
 class Deployment(Identified, Base):
     __tablename__ = "deployments"
-    __table_args__ = (Index("ix_deployments_created_at_id", "created_at", "id"),)
+    __table_args__ = (
+        Index("ix_deployments_created_at_id", "created_at", "id"),
+        Index("ix_deployments_device_time", "device_id", "created_at", "id"),
+    )
     device_id: Mapped[str] = mapped_column(ForeignKey("devices.id", ondelete="RESTRICT"))
     release_id: Mapped[str] = mapped_column(ForeignKey("releases.id", ondelete="RESTRICT"))
     control_state: Mapped[str] = mapped_column(String(16), default="active")
@@ -152,6 +155,7 @@ class RequestDedup(Base):
 
 class Offer(Identified, Base):
     __tablename__ = "offers"
+    __table_args__ = (Index("ix_offers_deployment_time", "deployment_id", "created_at", "id"),)
     deployment_id: Mapped[str] = mapped_column(ForeignKey("deployments.id", ondelete="RESTRICT"))
     check_in_id: Mapped[str | None] = mapped_column(ForeignKey("check_ins.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
@@ -163,6 +167,7 @@ class Offer(Identified, Base):
 
 class Attempt(Identified, Base):
     __tablename__ = "ota_attempts"
+    __table_args__ = (Index("ix_attempts_device_time", "device_id", "started_at", "id"),)
     offer_id: Mapped[str] = mapped_column(ForeignKey("offers.id", ondelete="RESTRICT"))
     device_id: Mapped[str] = mapped_column(ForeignKey("devices.id", ondelete="RESTRICT"))
     deployment_id: Mapped[str] = mapped_column(ForeignKey("deployments.id", ondelete="RESTRICT"))
@@ -188,7 +193,11 @@ Index(
 
 class OtaEvent(Identified, Base):
     __tablename__ = "ota_events"
-    __table_args__ = (UniqueConstraint("attempt_id", "sequence"), CheckConstraint("sequence > 0"))
+    __table_args__ = (
+        UniqueConstraint("attempt_id", "sequence"),
+        CheckConstraint("sequence > 0"),
+        Index("ix_events_attempt_time", "attempt_id", "received_at", "id"),
+    )
     attempt_id: Mapped[str] = mapped_column(ForeignKey("ota_attempts.id", ondelete="RESTRICT"))
     sequence: Mapped[int]
     body_digest: Mapped[str] = mapped_column(String(64))
@@ -202,6 +211,7 @@ class OtaEvent(Identified, Base):
 
 class DownloadRequest(Identified, Base):
     __tablename__ = "download_requests"
+    __table_args__ = (Index("ix_downloads_attempt_time", "attempt_id", "requested_at", "id"),)
     attempt_id: Mapped[str] = mapped_column(ForeignKey("ota_attempts.id", ondelete="RESTRICT"))
     requested_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
@@ -211,6 +221,7 @@ class DownloadRequest(Identified, Base):
 
 class FirmwareObservation(Identified, Base):
     __tablename__ = "firmware_observations"
+    __table_args__ = (Index("ix_observations_device_time", "device_id", "received_at", "id"),)
     device_id: Mapped[str] = mapped_column(ForeignKey("devices.id", ondelete="RESTRICT"))
     check_in_id: Mapped[str | None] = mapped_column(ForeignKey("check_ins.id", ondelete="SET NULL"))
     received_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)

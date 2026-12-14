@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Stanice{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Stanice</h1><a href="#registration">Registrovat stanici</a></div>
+<section class="card stack" aria-labelledby="devices-title">
+  <h2 id="devices-title">Přehled stanic</h2>
+  <form id="device-filters" class="filters">
+    <label>Produkt <input name="product" maxlength="64" pattern="[A-Za-z0-9._\-]+" placeholder="Všechny produkty"></label>
+    <label>Kontakt <select name="state"><option value="">Všechny stavy</option><option value="never_seen">Dosud bez kontaktu</option><option value="online">Kontakt do 60 minut</option><option value="offline">Bez kontaktu přes 60 minut</option></select></label>
+    <button>Filtrovat</button>
+  </form>
+  <div class="table-wrap"><table><thead><tr><th>Stanice</th><th>Produkt / hardware</th><th>Kontakt</th><th>Firmware</th><th>Token</th></tr></thead><tbody id="device-list"><tr><td colspan="5">Načítání stanic…</td></tr></tbody></table></div>
+  <button id="more-devices" class="secondary" hidden>Další stanice</button>
+</section>
+<section class="card stack" id="registration" aria-labelledby="registration-title">
+  <h2 id="registration-title">Registrace stanice</h2>
+  <p class="muted">Údaje kompatibility musí odpovídat firmwaru stanice. Token se zobrazí pouze po registraci; bezpečně jej přeneste do stanice.</p>
+  <form id="register-device" class="stack">
+    <div class="grid">
+      <label>Název <input name="name" required maxlength="128" autocomplete="off"></label>
+      <label>Produkt <input name="product" required maxlength="64" pattern="[A-Za-z0-9._\-]+"></label>
+      <label>Revize hardwaru <input name="hardware_revision" required maxlength="64" pattern="[A-Za-z0-9._\-]+"></label>
+      <label>Čip <input name="chip" required maxlength="64" pattern="[A-Za-z0-9._\-]+" placeholder="esp32"></label>
+      <label>Rozložení OTA <input name="ota_layout" required maxlength="64" pattern="[A-Za-z0-9._\-]+"></label>
+      <label>Podpisový profil <input name="signing_profile" required maxlength="64" pattern="[A-Za-z0-9._\-]+"></label>
+      <label>Minimální napětí pro OTA (mV, volitelné) <input name="min_ota_battery_mv" type="number" min="0" max="20000" step="1"></label>
+    </div>
+    <div><button>Registrovat stanici</button></div>
+  </form>
+  <div id="registration-token" hidden></div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/admin/static/devices.js" defer></script>{% endblock %}
