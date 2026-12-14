@@ -50,6 +50,8 @@ Pro lokální server nastavte `DATA_DIR` a `PUBLIC_BASE_URL`, potom spusťte `uv
 | [Data a OTA stavy](docs/data-and-states.md) | Datový model, historie, pokusy, potvrzení a rollback |
 | [Docker a provoz](docs/operations.md) | Volume, konfigurace, zálohy, obnova a údržba |
 | [Integrace ESP32](docs/esp32.md) | Klientský cyklus, NVS, kontrola energie a bootu |
+| [Přidání zařízení](docs/device-onboarding.md) | Registrace, token, simulace, nahrání firmware a ověření nabídky |
+| [Zadání pro vývojáře firmware](docs/platformio-client.md) | PlatformIO, SEN66 MQTT, T-Display, testy a podmínky aktivace |
 | [Plán implementace a akceptace](docs/implementation-plan.md) | Etapy, struktura aplikace a ověřovací scénáře |
 
 ## Základní rozhodnutí
