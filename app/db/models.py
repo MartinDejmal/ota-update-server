@@ -79,12 +79,14 @@ class Release(Identified, Compatibility, Base):
         UniqueConstraint("product", "build"),
         CheckConstraint("build > 0"),
         CheckConstraint("size > 0"),
+        Index("ix_releases_created_at_id", "created_at", "id"),
     )
     build: Mapped[int]
     version: Mapped[str] = mapped_column(String(64))
     artifact_sha256: Mapped[str] = mapped_column(String(64))
     size: Mapped[int]
     storage_key: Mapped[str] = mapped_column(String(128))
+    image_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSONText())
     notes: Mapped[str] = mapped_column(Text, default="")
     state: Mapped[str] = mapped_column(String(16), default="available")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)

@@ -212,3 +212,45 @@ def test_frozen_migration_matches_models(database):
     with database.engine.connect() as connection:
         context = MigrationContext.configure(connection)
         assert compare_metadata(context, Base.metadata) == []
+
+
+def test_upgrade_retains_existing_release_and_admin(tmp_path):
+    from alembic import command
+
+    from app.db import migration_config
+    from app.db.models import AdminCredential
+
+    database = Database(SimpleNamespace(data_dir=tmp_path))
+    try:
+        config = migration_config()
+        with database.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0001_initial")
+            connection.execute(
+                text("""
+                    INSERT INTO releases
+                        (id, build, version, artifact_sha256, size, storage_key, notes, state,
+                        created_at, product, hardware_revision, chip, ota_layout, signing_profile)
+                    VALUES
+                        ('existing', 42, '1.0', :hash, 128, :key, 'preserve', 'withdrawn',
+                        '2026-12-14T16:00:00.000000Z', 'meteo', 'v1', 'esp32', 'ab', 'prod')
+                    """),
+                {"hash": "a" * 64, "key": "a" * 64 + ".bin"},
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO admin_credentials VALUES"
+                " (1, 'admin', 'existing-hash', '2026-12-14T16:00:00.000000Z')"
+            )
+        with pytest.raises(SchemaError):
+            database.verify_schema()
+        database.upgrade()
+        database.verify_schema()
+        with database.session() as session:
+            release = session.get(Release, "existing")
+            assert release.build == 42
+            assert release.notes == "preserve"
+            assert release.state == "withdrawn"
+            assert release.image_metadata is None
+            assert session.get(AdminCredential, 1).password_hash == "existing-hash"
+    finally:
+        database.dispose()

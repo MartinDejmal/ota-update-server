@@ -150,6 +150,18 @@ Správcovské JSON operace jsou pod `/api/v1/admin`, UI pod `/admin`. Používaj
 
 Textové identifikátory kompatibility mají 1–64 ASCII znaků `[A-Za-z0-9._-]`, jméno zařízení 1–128 znaků. Upload `metadata` obsahuje `product`, `hardware_revision`, `chip`, `ota_layout`, `signing_profile`, `build`, `version`; `notes` je volitelné. Server vypočítá velikost a hash, nepřebírá je od správce. Seznamy nikdy nevracejí token/digest hesla. Správcovské změny se auditují.
 
+### Firmware v administraci
+
+`POST /api/v1/admin/releases` vyžaduje relaci správce a hlavičku `X-CSRF-Token`. Pošlete dvě části `multipart/form-data`, soubor `file` a textové pole `metadata` s JSON objektem. Úspěšná odpověď `201` obsahuje `id`, `sha256` a `size` v bajtech. Stejná dvojice `product` a `build` vrátí `409 release_exists`. Výchozí limit binárky je 8 MiB a limit pole `metadata` je 16 KiB. Po vyčerpání souběžných slotů pro upload server vrátí `429` a `Retry-After`.
+
+Server přijímá samostatné ESP-IDF aplikační obrazy pro `esp32`, `esp32s2`, `esp32c2`, `esp32c3`, `esp32s3`, `esp32c6`, `esp32h2` a `esp32p4`. Kontroluje hlavičky, délky segmentů, aplikační popis, kontrolní součet a připojený SHA-256, pokud je v obrazu přítomen. Podporuje také obrazy se zarovnaným podpisovým sektorem Secure Boot V2. Podpisové klíče a kryptografické ověření podpisu patří do procesu podepisování a do firmware stanice. Server ukládá přesné dodané bajty a kontroluje strukturu podpisového sektoru. [Formát aplikačního obrazu](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html) · [Secure Boot V2](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/security/secure-boot-v2.html)
+
+`GET /api/v1/admin/releases` podporuje filtry `product`, `hardware_revision` a `state` (`available` nebo `withdrawn`). Filtr `state` pracuje s uloženým stavem vydání. Pole `availability` v každé položce a v detailu navíc rozlišuje `available`, `withdrawn`, `missing`, `invalid` a `unreadable`. Příznak `available` shrnuje dostupnost pro distribuci. Kontrola dostupnosti ověřuje cestu, typ, velikost a čitelnost souboru.
+
+Detail vrací také `image_metadata`. V `verified` jsou `chip` a `version` ověřené z obrazu. V `declared` jsou názvy polí dodaných správcem a `signature_verification` uvádí `device`. U záznamů, které předcházejí této migraci, má pole hodnotu `null`.
+
+`PATCH /api/v1/admin/releases/{release_id}` mění pouze `notes`. `POST /api/v1/admin/releases/{release_id}/withdraw` ukládá důvod a čas prvního stažení z nabídky. Opakování vrátí původní čas bez dalšího zápisu do auditu. Obě operace vracejí aktualizovaný detail. Obsah binárky zůstává k dispozici pro správu uložených dat.
+
 ## Provozní endpointy
 
 `GET /health/live` vrací `200`, pokud proces odpovídá. `GET /health/ready` vrací `200`, pokud je schéma aktuální a DB i datový adresář dostupné, jinak `503`. Veřejně nezveřejňují interní cesty ani výjimky. Nezapisují check-in ani historii zařízení.

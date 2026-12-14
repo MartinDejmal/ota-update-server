@@ -13,7 +13,7 @@ from alembic.util.exc import CommandError
 from sqlalchemy import URL, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
-HEAD_REVISION = "0001_initial"
+HEAD_REVISION = "0002_release_image_metadata"
 
 
 def migration_config() -> Config:
