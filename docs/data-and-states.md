@@ -15,12 +15,12 @@ SQLAlchemy modely mají Alembic migrace. SQLite zapíná `foreign_keys=ON`, `jou
 
 | Tabulka | Důležitá pole a vazby |
 | --- | --- |
-| `devices` | `id`, `name`, kompatibilita, `token_digest` UNIQUE nullable, `created_at`, `last_seen_at`, `observed_build`, `observed_artifact_sha256`, `last_confirmed_release_id`, `last_confirmed_at`, `battery_mv`, `rssi`, `min_ota_battery_mv` |
+| `devices` | `id`, `name`, kompatibilita, `token_digest` UNIQUE nullable, `created_at`, `last_seen_at`, `observed_build`, `observed_artifact_sha256`, `last_confirmed_release_id`, `last_confirmed_at`, `battery_mv`, `rssi`, `min_ota_battery_mv`, `ota_slot_size` |
 | `releases` | `id`, kompatibilita, `build`, `version`, `artifact_sha256`, `size`, `storage_key`, `notes`, `state` available/withdrawn, `created_at`, `withdrawn_at`, `image_metadata` s výsledkem kontroly obrazu |
 | `deployments` | `id`, `device_id` FK, `release_id` FK, `control_state` active/cancelled/completed, `result_state`, `retry_generation`, `generation_started_at`, `created_at`, `cancelled_at`, `confirmed_at`, `reason` |
 | `check_ins` | `id`, `device_id` FK, `request_id`, `received_at`, firmware/baterie/RSSI snapshot, `decision`, `deployment_id`, `offer_id` nullable; index `(device_id, received_at, id)` |
 | `request_dedup` | `(device_id, request_id)` PK, digest normalizovaného těla, celá JSON odpověď, `created_at`, `expires_at`; neodkazuje na retenčně mazaný check-in |
-| `offers` | `id`, `deployment_id` FK, `check_in_id` nullable, `created_at`, `expires_at`, snapshot manifestu; retence po expiraci viz níže |
+| `offers` | `id`, `deployment_id` FK, `check_in_id` nullable, `created_at`, `expires_at`, snapshot manifestu, `from_firmware`, `retry_generation`; retence po expiraci viz níže |
 | `ota_attempts` | `id` od klienta, `offer_id` FK, `device_id` FK, `deployment_id` FK, digest start požadavku, snapshot from/to, `retry_generation`, `status`, `started_at`, `last_activity_at`, `closed_at`, `max_sequence`, `error_code` |
 | `ota_events` | `id` od klienta, `attempt_id` FK, `sequence`, digest normalizovaného obsahu, `status`, `running_firmware`, `occurred_at` nullable, `received_at`, `error_code`, omezená diagnostika |
 | `download_requests` | `id`, `attempt_id` FK, `requested_at`, `finished_at` nullable, HTTP stav, předané bajty; nedokončený záznam po pádu zůstává neúplný |

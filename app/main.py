@@ -4,10 +4,13 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 
+from app.checkin import add_checkin_routes
 from app.config import Settings
 from app.db import Database
+from app.deployments import add_deployment_admin_routes
+from app.devices import add_device_admin_routes
 from app.errors import install_api_contract
 from app.firmware.catalog import add_catalog_routes
 from app.firmware.upload import add_upload_routes
@@ -58,5 +61,10 @@ def create_app(
     admin_router = protected_admin_router()
     add_upload_routes(admin_router)
     add_catalog_routes(admin_router)
+    add_device_admin_routes(admin_router)
+    add_deployment_admin_routes(admin_router)
     app.include_router(admin_router)
+    device_router = APIRouter(prefix="/api/v1")
+    add_checkin_routes(device_router)
+    app.include_router(device_router)
     return app
