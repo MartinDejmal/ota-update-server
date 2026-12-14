@@ -160,6 +160,16 @@ Seznam zařízení filtruje podle `product` a `state` (`never_seen`, `online`, `
 
 Přiřazení filtrujte podle `device_id`, `release_id` a `state` (`active`, `cancelled`, `completed`). Pokud stanice kapacitu neaktivního slotu ještě nenahlásila, správce může kompatibilní vydání přiřadit. Server ověří skutečnou kapacitu při první nabídce. Shodný hash vrací `already_running`. Stejný nebo starší build s odlišným hashem je `incompatible`. Zrušení aktivního přiřazení uchová první čas a důvod, při opakování vrátí stejný stav. Dokončené přiřazení vrátí při pokusu o zrušení `409 deployment_completed`.
 
+### Historie stanice
+
+`GET /api/v1/admin/devices/{id}/history` vrací stránku `items` a `next_cursor`. Vyžaduje session správce. Volitelný `kind` vybírá `check_in`, `offer`, `firmware_observation`, `attempt`, `download` nebo `ota_event`. Časové hranice `since` a `until` jsou včetně mezí, ve formátu RFC 3339 s časovým posunem. Lze přidat `release_id` a `deployment_id`. Při stránkování ponechte filtry a předejte vrácený kurzor jako `cursor`.
+
+Řazení je sestupné podle `server_time`, druhu a zdrojového UUID. `id` má tvar `kind:UUID`, samotné UUID je v `source_id`. Čas stanice `occurred_at` pořadí neovlivní. U pokusu popisuje `status` jeho zahájení, `current_status` aktuální stav. U přenosů rozlišujte `http_status`, `bytes_sent` a `finished_at`. Chybějící konec přenosu znamená, že server nemá záznam o jeho dokončení. Výsledek instalace hledejte v `ota_event`.
+
+Filtr vydání zahrnuje i pozorované obrazy se shodným buildem a SHA-256. Po odstranění původního kontaktu při retenci lze dál dohledat pozorování podle obrazu, vazba tohoto pozorování na konkrétní nasazení ale zaniká. Pokusy, přenosy a hlášení si vazbu na nasazení zachovají.
+
+`GET /api/v1/admin/devices/{id}/eligibility?release_id={uuid}` ověří možnost přiřazení. Pole `reason` je null nebo obsahuje `active_deployment_exists`, `incompatible`, `already_running` či `release_unavailable`. Samotné vytvoření nasazení opakuje kontrolu v zapisovací transakci.
+
 ### Odblokování pokusu
 
 `GET /api/v1/admin/deployments/{id}` vrací vedle historického výsledku `result_state` také omezení pro aktuální generaci aktivního přiřazení.

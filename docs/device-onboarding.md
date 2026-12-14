@@ -13,7 +13,17 @@ Cílem je dostat na jediné testovací zařízení nabídku správné binárky a
 
 ## 2. Zaregistrujte jeden fyzický kus
 
-Do dokončení webových formulářů lze použít následující bloky v **jedné interaktivní relaci** Pythonu (`uv run python` v checkoutu serveru s vývojovými závislostmi). Běží na počítači správce. Použijte vlastní adresu, důvěryhodný terminál bez záznamu a vlastní údaje. Skript používá stejné přihlášení jako web. Nepředává heslo zařízení.
+### Postup ve webové správě od etapy 5
+
+1. Přihlaste se na `/admin/login`. V části **Stanice → Registrovat stanici** vyplňte jméno a pět polí kompatibility podle sestavení A. Minimální napětí ponechte prázdné, pokud deska baterii neměří.
+2. Uložte zobrazený token přímo do zabezpečeného nástroje pro nastavení stanice. Po skrytí nebo obnovení stránky ho server znovu nevydá. Při ztrátě použijte **Vytvořit nový token** v detailu stanice. Ověřte první kontakt obrazu A podle kroku 3.
+3. V části **Firmware → Nahrát vydání** zadejte stejný profil, vyšší build a přesnou verzi z obrazu B. Vyberte aplikační BIN. Po nahrání porovnejte SHA-256 a velikost s archivem. V detailu klikněte na **Přiřadit stanici**, vyberte testovací kus a potvrďte přiřazení.
+4. V detailu stanice vyhledejte nabídku a zkontrolujte cílový build a hash v podrobnostech. V režimu CHECK_ONLY dál očekávejte pozorovaný build A. V části **Nasazení → Detail nasazení** vyplňte důvod a zvolte **Zrušit přiřazení**. Příští nový kontakt už nemá obsahovat nabídku.
+5. U klienta v režimu INSTALL ověřujte výsledek podle hlášení stanice. Při chybě nejdřív prověřte příčinu, pak v detailu nasazení případně zvolte **Odblokovat pokus**. Odblokování na serveru neruší lokální blokaci vydání v ESP32.
+
+### Alternativa přes API a simulátor
+
+Pro simulaci na samostatné registraci použijte následující bloky v **jedné interaktivní relaci** Pythonu (`uv run python` v checkoutu serveru s vývojovými závislostmi). Běží na počítači správce. Použijte vlastní adresu, důvěryhodný terminál bez záznamu a vlastní údaje. Skript používá stejné přihlášení jako web. Nepředává heslo zařízení.
 
 ```python
 import getpass, hashlib, json, re

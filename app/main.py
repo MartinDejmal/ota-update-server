@@ -18,7 +18,9 @@ from app.events import add_event_routes
 from app.firmware.catalog import add_catalog_routes
 from app.firmware.upload import add_upload_routes
 from app.health import router as health_router
+from app.history import add_history_routes
 from app.security.admin import install_admin, protected_admin_router
+from app.security.pages import install_pages
 from app.storage import Storage
 
 
@@ -61,10 +63,12 @@ def create_app(
     install_api_contract(app)
     app.include_router(health_router)
     install_admin(app)
+    install_pages(app)
     admin_router = protected_admin_router()
     add_upload_routes(admin_router)
     add_catalog_routes(admin_router)
     add_device_admin_routes(admin_router)
+    add_history_routes(admin_router)
     add_deployment_admin_routes(admin_router)
     app.include_router(admin_router)
     device_router = APIRouter(prefix="/api/v1")

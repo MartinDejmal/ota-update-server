@@ -1,8 +1,11 @@
 <!doctype html>
-<html lang="cs"><meta charset="utf-8"><title>Přihlášení – OTA</title>
-<body><main><h1>Přihlášení správce</h1>
-<form method="post" action="/admin/login">
+<html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Přihlášení · OTA server</title><link rel="stylesheet" href="/admin/static/admin.css"></head>
+<body class="login"><main class="card">
+<div class="eyebrow">OTA server</div>
+<h1>Přihlášení správce</h1>
+<form class="stack" method="post" action="/admin/login">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-<label>Uživatelské jméno <input name="username" autocomplete="username" required maxlength="128"></label>
-<label>Heslo <input type="password" name="password" autocomplete="current-password" required></label>
+<label>Uživatelské jméno<input name="username" autocomplete="username" required maxlength="128" autofocus></label>
+<label>Heslo<input type="password" name="password" autocomplete="current-password" required></label>
 <button>Přihlásit se</button></form></main></body></html>

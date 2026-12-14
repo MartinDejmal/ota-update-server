@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}{{ device.name }}{% endblock %}
+{% macro image(fw) %}
+{% if fw %}<strong>Build {{ fw.build }}</strong>{% if fw.version %} · {{ fw.version }}{% endif %}
+<code class="hash">{{ fw.sha256 or 'Hash není znám' }}</code>{% else %}<span class="muted">Bez záznamu</span>{% endif %}
+{% endmacro %}
+{% block content %}
+<a href="/admin">← Stanice</a>
+<div class="page-head"><h1>{{ device.name }}</h1><a class="button" href="/admin/deployments?device_id={{ device.id }}">Spravovat nasazení</a></div>
+<section class="card">
+<div class="grid">
+<div><h3>Poslední kontakt</h3><strong>{{ local(device.last_seen_at) if device.last_seen_at else 'Dosud bez kontaktu' }}</strong>
+<p class="muted">{{ device.product }} · {{ device.hardware_revision }} · {{ device.chip }}</p></div>
+<div><h3>Pozorovaný firmware</h3>{{ image(device.observed_firmware) }}</div>
+<div><h3>Poslední potvrzená instalace</h3>{{ image(device.last_confirmed_firmware) }}
+{% if device.last_confirmed_firmware %}<p>{{ local(device.last_confirmed_firmware.confirmed_at) }}</p>{% endif %}</div>
+</div>
+<details><summary>Identita, kompatibilita a napájení</summary>
+<dl class="grid">
+{% for label,field,unit in [('ID stanice','id',''),('Rozložení OTA','ota_layout',''),('Podpisový profil','signing_profile',''),('Kapacita slotu','ota_slot_size',' B'),('Napětí','battery_mv',' mV'),('Minimum OTA','min_ota_battery_mv',' mV'),('RSSI','rssi',' dBm')] %}
+<div><dt>{{ label }}</dt><dd>{{ device[field] ~ unit if device[field] is not none else '—' }}</dd></div>
+{% endfor %}
+</dl></details></section>
+<section class="card stack" id="history">
+<h2>Historie stanice</h2>
+<p class="muted">Řazeno podle času serveru v pásmu {{ zone }}. Změna hlášeného obrazu ani přenos souboru samy nepotvrzují instalaci.</p>
+<form class="filters" action="#history" method="get">
+<label>Typ záznamu<select name="kind"><option value="">Všechny</option>
+{% for key,label in kinds.items() %}<option value="{{ key }}"{% if query.get('kind') == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+</select></label>
+{% for key,label in [('since','Od'),('until','Do')] %}
+<label>{{ label }}<input type="datetime-local" step="1" name="{{ key }}" value="{{ query.get(key,'') }}"></label>
+{% endfor %}
+<label>ID vydání<input name="release_id" value="{{ query.get('release_id','') }}" placeholder="Všechna vydání"></label>
+{% if query.get('deployment_id') %}<label>ID nasazení<input name="deployment_id" value="{{ query.deployment_id }}"></label>{% endif %}
+<button>Filtrovat</button><a href="/admin/devices/{{ device.id }}#history">Zrušit filtry</a>
+</form>
+{% if items %}
+<div class="table-wrap">
+<table><thead><tr><th>Čas serveru</th><th>Záznam</th><th>Firmware</th><th>Výsledek a důkazy</th></tr></thead>
+<tbody>{% for item in items %}
+<tr><td><time>{{ local(item.server_time) }}</time>
+{% if item.occurred_at %}<div class="muted">Čas stanice<br>{{ local(item.occurred_at) }}</div>{% endif %}</td>
+<td>{{ kinds[item.kind] }}
+{% if item.attempt_id %}<br><code title="{{ item.attempt_id }}">{{ item.attempt_id[:8] }}</code>{% endif %}</td>
+<td>{% if item.status == 'rolled_back' %}{{ item.to_firmware.build }} → {{ item.running_firmware.build }}
+{% elif item.kind == 'ota_event' and item.status != 'confirmed' %}Běží {{ item.running_firmware.build }}
+{% else %}{% if item.from_firmware %}{{ item.from_firmware.build }} → {% endif %}{{ (item.to_firmware or item.running_firmware or {}).get('build','—') }}{% endif %}</td>
+<td>
+{% if item.kind == 'download' %}
+{% if not item.finished_at %}Bez záznamu o dokončení{% elif item.http_status == 499 %}Přenos přerušen{% elif item.http_status == 200 %}Přenos dokončen{% else %}Přenos selhal{% endif %}
+{% if item.http_status %} · HTTP {{ item.http_status }}{% endif %} · {{ item.bytes_sent }} B
+{% elif item.kind == 'firmware_observation' %}Pozorováno při kontaktu
+{% else %}
+{% set state = item.decision or item.status %}
+<span class="badge {{ 'good' if state == 'confirmed' else 'bad' if state in ['failed','rolled_back'] else '' }}">{{ labels.get(state,state) }}</span>
+{% if item.kind == 'attempt' %}<div>Aktuálně · {{ labels.get(item.current_status,item.current_status) }}</div>{% endif %}
+{% if item.error_code %}<div class="bad">{{ item.error_code }}</div>{% endif %}
+{% endif %}
+<details><summary>Podrobnosti</summary>
+{% if item.deployment_id %}<a href="/admin/deployments?deployment_id={{ item.deployment_id }}">Nasazení</a> · {% endif %}
+{% if item.release_id %}<a href="/admin/releases/{{ item.release_id }}">Vydání</a>{% endif %}
+<dl>
+{% for key,label in [('from_firmware','Výchozí obraz'),('to_firmware','Cílový / pozorovaný obraz'),('running_firmware','Běžící obraz')] %}
+{% if item.get(key) %}<dt>{{ label }}</dt><dd>{{ image(item[key]) }}</dd>{% endif %}{% endfor %}
+{% for key,label in [('id','Záznam'),('request_id','Požadavek'),('check_in_id','Kontakt'),('offer_id','Nabídka'),('deployment_id','Nasazení'),('release_id','Vydání'),('attempt_id','Pokus'),('sequence','Pořadí'),('decision','Rozhodnutí'),('diagnostic','Diagnostika'),('battery_mv','Napětí (mV)'),('rssi','RSSI (dBm)'),('reset_reason','Důvod restartu')] %}
+{% if item.get(key) is not none %}<dt>{{ label }}</dt><dd>{{ item[key] }}</dd>{% endif %}{% endfor %}
+{% for key,label in [('finished_at','Konec přenosu'),('closed_at','Uzavření'),('expires_at','Platnost do')] %}
+{% if item.get(key) %}<dt>{{ label }}</dt><dd>{{ local(item[key]) }}</dd>{% endif %}{% endfor %}
+</dl></details></td></tr>
+{% endfor %}</tbody></table></div>
+{% if next_url %}<a href="{{ next_url }}">Starší záznamy →</a>{% endif %}
+{% else %}<p class="empty">Pro tento výběr nejsou žádné záznamy.</p>{% endif %}
+</section>
+<section class="card stack" id="token-actions" data-id="{{ device.id }}" data-active="{{ 'true' if device.credentials_active else 'false' }}"></section>
+{% endblock %}
+{% block scripts %}<script defer src="/admin/static/devices.js"></script>{% endblock %}
