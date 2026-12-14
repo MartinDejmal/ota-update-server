@@ -3,58 +3,9 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from app.config import Settings
-from app.db import Database
 from app.db.models import Attempt, CheckIn, Deployment, Device, FirmwareObservation, Offer, Release
-from app.main import create_app
-from app.security.device import device_token_digest, new_device_token
-
-
-@pytest.fixture
-def station(tmp_path):
-    settings = Settings(public_base_url="https://ota.test", data_dir=tmp_path)
-    database = Database(settings)
-    database.upgrade()
-    token = new_device_token()
-    compatibility = {
-        "product": "meteo",
-        "hardware_revision": "v1",
-        "chip": "esp32",
-        "ota_layout": "ab",
-        "signing_profile": "prod",
-    }
-    device_id, release_id = str(uuid4()), str(uuid4())
-    with database.session() as db, db.begin():
-        db.add(
-            Device(
-                id=device_id,
-                name="station",
-                token_digest=device_token_digest(token),
-                **compatibility,
-            )
-        )
-        db.add(
-            Release(
-                id=release_id,
-                build=2,
-                version="2",
-                artifact_sha256="b" * 64,
-                size=4,
-                storage_key="b" * 64 + ".bin",
-                **compatibility,
-            )
-        )
-    clock = [datetime(2026, 12, 14, tzinfo=UTC)]
-    app = create_app(settings, clock=lambda: clock[0])
-    with TestClient(
-        app, base_url="https://ota.test", headers={"Authorization": f"Bearer {token}"}
-    ) as client:
-        (settings.firmware_dir / ("b" * 64 + ".bin")).write_bytes(b"test")
-        yield client, database, clock, device_id, release_id
-    database.dispose()
 
 
 def payload():
@@ -144,7 +95,7 @@ def test_events_and_bad_auth_do_not_write(station):
         }
     ]
     result = client.post("/api/v1/check-in", json=body)
-    assert result.status_code == 409 and result.json()["error"]["code"] == "events_not_supported"
+    assert result.status_code == 404
     assert (
         client.post(
             "/api/v1/check-in", json=payload(), headers={"Authorization": "Bearer bad"}
@@ -158,7 +109,8 @@ def test_events_and_bad_auth_do_not_write(station):
 @pytest.mark.parametrize(
     ("status", "code", "elapsed", "expected"),
     [
-        ("started", None, 100000, "attempt_active"),
+        ("started", None, 1799, "attempt_active"),
+        ("started", None, 1800, "attempt_result_unknown"),
         ("unknown", None, 100000, "attempt_result_unknown"),
         ("rolled_back", None, 100000, "release_blocked"),
         ("failed", "hash_mismatch", 100000, "release_blocked"),

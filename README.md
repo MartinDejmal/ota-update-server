@@ -4,7 +4,7 @@ Server pro distribuci firmware do bateriových a solárních ESP32 zařízení, 
 
 Zařízení při probuzení kontaktuje server přes HTTPS, oznámí běžící firmware a získá případný OTA manifest. Server uchovává binárky, přiřazení aktualizací a historii kontaktů i výsledků.
 
-Server má databázové migrace, přihlášení správce, audit a Docker provoz. Správcovské API umožňuje nahrát firmware, registrovat stanici, spravovat její token a přiřadit vydání. Stanice může odeslat check-in a získat OTA manifest. Stažení do zařízení a hlášení výsledku přidá etapa 4. Podrobnosti popisuje [API v1](docs/api.md).
+Server má databázové migrace, přihlášení správce, audit a Docker provoz. Správcovské API umožňuje nahrát firmware, registrovat stanici, spravovat její token a přiřadit vydání. Stanice při check-inu získá případnou nabídku, zahájí pokus a stáhne přidělený obraz. Po restartu hlásí výsledek. Server odděleně eviduje průběh přenosu a potvrzení instalace. Podrobnosti popisuje [API v1](docs/api.md).
 
 ## Spuštění v Dockeru
 

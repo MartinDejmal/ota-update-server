@@ -14,6 +14,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     database = commands.add_parser("db")
     database.add_subparsers(dest="action", required=True).add_parser("upgrade")
+    commands.add_parser("expire-attempts")
     serve = commands.add_parser("serve")
     serve.add_argument("--host", default="0.0.0.0")
     serve.add_argument("--port", type=int, default=8000)
@@ -39,6 +40,29 @@ def main() -> None:
         try:
             db.upgrade()
             Storage(settings.data_dir).initialize()
+        finally:
+            db.dispose()
+        return
+    if args.command == "expire-attempts":
+        from datetime import UTC, datetime
+
+        from sqlalchemy import text
+
+        from app.policy import expire_attempts
+
+        db = Database(settings)
+        try:
+            db.verify_schema()
+            now = datetime.now(UTC)
+            total = 0
+            while True:
+                with db.session() as session, session.begin():
+                    session.execute(text("BEGIN IMMEDIATE"))
+                    count = expire_attempts(session, None, settings, now)
+                total += count
+                if not count:
+                    break
+            print(f"Expired attempts: {total}")
         finally:
             db.dispose()
         return

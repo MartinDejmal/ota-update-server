@@ -8,6 +8,7 @@ trap 'docker compose down --volumes --remove-orphans' EXIT
 docker compose config --quiet
 docker compose build
 docker compose run --rm -w /tmp ota-server db upgrade
+docker compose run --rm -w /tmp ota-server expire-attempts
 docker compose up --detach --wait
 docker compose exec -T ota-server python -c 'import os; assert os.getuid() == 10001'
 docker compose exec -T ota-server ota-server healthcheck --url http://127.0.0.1:8000/health/ready

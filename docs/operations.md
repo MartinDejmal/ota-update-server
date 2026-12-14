@@ -4,7 +4,7 @@
 
 Jedna instance Linux kontejneru, jeden Uvicorn worker, lokální persistentní volume pro SQLite i binárky. TLS ukončuje existující proxy nebo samostatný Caddy kontejner. Přímý backendový port není dostupný z internetu. CPU architektura hostitele se zohlední při sestavení image; ARM64 i AMD64 se ověří až v implementační CI.
 
-Etapa 1 dodává [Compose](../compose.yaml), [Dockerfile](../Dockerfile) a příkazy pro migrace, přihlášení správce, provoz a kontrolu připravenosti. Níže je přehled bezpečnostního nastavení. Aktuální spustitelná konfigurace je v compose.yaml a příkazy prvního spuštění v README. Distribuci firmware, retenční údržbu a online správu zařízení doplní další etapy.
+Etapa 1 dodává [Compose](../compose.yaml), [Dockerfile](../Dockerfile) a příkazy pro migrace, přihlášení správce, provoz a kontrolu připravenosti. Níže je přehled bezpečnostního nastavení. Aktuální spustitelná konfigurace je v compose.yaml a příkazy prvního spuštění v README. Distribuci a správu zařízení popisuje [API](api.md).
 
 ```yaml
 services:
@@ -90,7 +90,11 @@ Obnova se nejprve provede do odděleného volume bez kontaktu produkčních zař
 
 ## Údržba a pozorovatelnost
 
-Denně lze přes hostitelský scheduler spustit `ota-server maintenance run` v kontejneru. Úloha musí mít DB lease proti souběhu; maže retenční data po dávkách, uzavírá neaktivní pokusy a uklízí staré dočasné soubory. Nepřepíná přiřazení na úspěch. Osiřelé finální soubory pouze vypíše ke kontrole, nemaže automaticky.
+Od etapy 4 lze přes `docker compose run --rm ota-server expire-attempts` uzavřít neaktivní pokusy jako `unknown` i bez dalšího kontaktu. Příkaz zpracovává nejvýše 100 pokusů v jedné transakci. Stejnou kontrolu provádí server při novém check-inu, práci s pokusem a načtení detailu přiřazení. Pozdní výsledek zůstává přípustný.
+
+Compose předává `ATTEMPT_IDLE_TIMEOUT_SECONDS` (1800), `RETRY_BACKOFF_SECONDS` (21600), `MAX_ATTEMPTS_PER_GENERATION` (3) a `MAX_CONCURRENT_DOWNLOADS` (4). Backoff se počítá od přijetí přechodné chyby. Počet nabídek ani opakovaných přenosů limit startů nečerpá. Postup odblokování popisuje [správcovské API](api.md#odblokování-pokusu).
+
+V plánované etapě retenční údržby bude možné přes hostitelský scheduler spustit `ota-server maintenance run` v kontejneru. Úloha musí mít DB lease proti souběhu; maže retenční data po dávkách, uzavírá neaktivní pokusy a uklízí staré dočasné soubory. Nepřepíná přiřazení na úspěch. Osiřelé finální soubory pouze vypíše ke kontrole, nemaže automaticky.
 
 Strukturované JSON logy: čas, trace ID, normalizovaná route, stav, latence a po autentizaci device/attempt ID. Bez Authorization, cookies, tokenů a celých těl. UI ukáže počet zařízení bez kontaktu, neznámé výsledky, chyby storage a neúspěšné aktualizace. „Offline“ je odvozený indikátor po 60 minutách bez kontaktu, není důkaz chyby zařízení ani OTA.
 
