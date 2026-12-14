@@ -1,0 +1,57 @@
+"""Application factory. Importing this module does not touch persistent state."""
+
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+
+from fastapi import FastAPI
+
+from app.config import Settings
+from app.db import Database
+from app.errors import install_api_contract
+from app.health import router as health_router
+from app.storage import Storage
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    clock: Callable[[], datetime] = utc_now,
+    storage: Storage | None = None,
+) -> FastAPI:
+    configuration = settings if settings is not None else Settings()
+    database = Database(configuration)
+    files = storage if storage is not None else Storage(configuration.data_dir)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            database.verify_schema()
+            files.initialize()
+            files.verify_ready()
+            yield
+        finally:
+            database.dispose()
+
+    app = FastAPI(
+        title="OTA Update Server",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.settings = configuration
+    app.state.database = database
+    app.state.storage = files
+    app.state.clock = clock
+    install_api_contract(app)
+    app.include_router(health_router)
+    from app.security.admin import install_admin
+
+    install_admin(app)
+    return app
