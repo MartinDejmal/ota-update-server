@@ -22,7 +22,9 @@ def authenticate_device(authorization: str | None, session: Session) -> Device:
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() == "bearer" and len(token) == 43 and token.isascii():
         device = session.scalar(
-            select(Device).where(Device.token_digest == device_token_digest(token))
+            select(Device)
+            .where(Device.token_digest == device_token_digest(token))
+            .execution_options(populate_existing=True)
         )
         if device is not None:
             return device

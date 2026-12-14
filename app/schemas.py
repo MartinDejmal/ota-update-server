@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import UUID4, AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 Build = Annotated[int, Field(strict=True, ge=1, le=2147483647)]
-Positive = Annotated[int, Field(strict=True, gt=0)]
+Positive = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
 Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Identifier = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")]
 

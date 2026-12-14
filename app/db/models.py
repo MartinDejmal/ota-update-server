@@ -58,6 +58,7 @@ class Compatibility:
 
 class Device(Identified, Compatibility, Base):
     __tablename__ = "devices"
+    __table_args__ = (Index("ix_devices_created_at_id", "created_at", "id"),)
     name: Mapped[str] = mapped_column(String(128))
     token_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
@@ -71,6 +72,7 @@ class Device(Identified, Compatibility, Base):
     battery_mv: Mapped[int | None]
     rssi: Mapped[int | None]
     min_ota_battery_mv: Mapped[int | None]
+    ota_slot_size: Mapped[int | None]
 
 
 class Release(Identified, Compatibility, Base):
@@ -95,6 +97,7 @@ class Release(Identified, Compatibility, Base):
 
 class Deployment(Identified, Base):
     __tablename__ = "deployments"
+    __table_args__ = (Index("ix_deployments_created_at_id", "created_at", "id"),)
     device_id: Mapped[str] = mapped_column(ForeignKey("devices.id", ondelete="RESTRICT"))
     release_id: Mapped[str] = mapped_column(ForeignKey("releases.id", ondelete="RESTRICT"))
     control_state: Mapped[str] = mapped_column(String(16), default="active")
@@ -121,8 +124,10 @@ class CheckIn(Identified, Base):
     request_id: Mapped[str] = mapped_column(String(36))
     received_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
     firmware: Mapped[Any] = mapped_column(JSONText())
+    ota_slot_size: Mapped[int | None]
     battery_mv: Mapped[int | None]
     rssi: Mapped[int | None]
+    reset_reason: Mapped[str | None] = mapped_column(String(64))
     decision: Mapped[str] = mapped_column(String(64))
     deployment_id: Mapped[str | None] = mapped_column(
         ForeignKey("deployments.id", ondelete="RESTRICT")
@@ -152,6 +157,8 @@ class Offer(Identified, Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True)
     manifest: Mapped[Any] = mapped_column(JSONText())
+    from_firmware: Mapped[dict[str, Any] | None] = mapped_column(JSONText())
+    retry_generation: Mapped[int] = mapped_column(server_default="0")
 
 
 class Attempt(Identified, Base):

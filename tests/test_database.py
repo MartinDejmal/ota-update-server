@@ -254,3 +254,69 @@ def test_upgrade_retains_existing_release_and_admin(tmp_path):
             assert session.get(AdminCredential, 1).password_hash == "existing-hash"
     finally:
         database.dispose()
+
+
+def test_upgrade_from_stage2_preserves_existing_device_contact_and_offer(tmp_path):
+    from alembic import command
+
+    from app.db import migration_config
+
+    database = Database(SimpleNamespace(data_dir=tmp_path))
+    try:
+        config = migration_config()
+        with database.engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0002_release_image_metadata")
+            connection.exec_driver_sql(
+                """
+                INSERT INTO devices
+                    (id, name, created_at, product, hardware_revision, chip, ota_layout, signing_profile)
+                VALUES ('device', 'original', '2026-12-14T16:00:00.000000Z', 'meteo', 'v1', 'esp32', 'ab', 'prod')
+                """
+            )
+            connection.exec_driver_sql(
+                """
+                INSERT INTO check_ins
+                    (id, device_id, request_id, received_at, firmware, decision)
+                VALUES ('contact', 'device', 'request', '2026-12-14T16:00:00.000000Z',
+                        '{"build":42}', 'no_assignment')
+                """
+            )
+            connection.exec_driver_sql(
+                """
+                INSERT INTO releases
+                    (id, build, version, artifact_sha256, size, storage_key, notes, state,
+                     created_at, product, hardware_revision, chip, ota_layout, signing_profile)
+                VALUES ('release', 43, '2.0', 'hash', 128, 'hash.bin', '', 'available',
+                        '2026-12-14T16:00:00.000000Z', 'meteo', 'v1', 'esp32', 'ab', 'prod')
+                """
+            )
+            connection.exec_driver_sql(
+                """
+                INSERT INTO deployments
+                    (id, device_id, release_id, control_state, result_state, retry_generation,
+                     generation_started_at, created_at)
+                VALUES ('deployment', 'device', 'release', 'active', 'offered', 0,
+                        '2026-12-14T16:00:00.000000Z', '2026-12-14T16:00:00.000000Z')
+                """
+            )
+            connection.exec_driver_sql(
+                """
+                INSERT INTO offers (id, deployment_id, check_in_id, created_at, expires_at, manifest)
+                VALUES ('offer', 'deployment', 'contact', '2026-12-14T16:00:00.000000Z',
+                        '2026-12-14T16:10:00.000000Z', '{}')
+                """
+            )
+        database.upgrade()
+        database.verify_schema()
+        with database.session() as session:
+            device = session.get(Device, "device")
+            assert device.name == "original" and device.ota_slot_size is None
+            contact = session.get(CheckIn, "contact")
+            assert contact.firmware == {"build": 42}
+            assert contact.ota_slot_size is None and contact.reset_reason is None
+            offer = session.get(Offer, "offer")
+            assert offer.check_in_id == "contact"
+            assert offer.from_firmware is None and offer.retry_generation == 0
+    finally:
+        database.dispose()

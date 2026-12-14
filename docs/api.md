@@ -81,6 +81,8 @@ Nabídka platí 10 minut pro zahájení pokusu. URL neobsahuje tajemství a vyž
 
 Idempotence check-inu je garantována 7 dní od prvního přijetí a je oddělená od retence historie. Nový wake cyklus používá nové UUID. V jedné transakci se přijmou všechny události, kontakt i rozhodnutí, nebo žádné; neplatná událost vrací `409/422` a klient ji nemá bez opravy opakovat ve stejné dávce donekonečna.
 
+V etapě 3 posílejte `events: []`. Neprázdná dávka vrátí `409 events_not_supported` bez zápisu kontaktu nebo událostí. Nabídka expirovaná během sedmidenního okna se při opakování vrací s původní expirací. Pro nové rozhodnutí použijte nové UUID. Příjem OTA událostí a stažení binárky se zapojí v etapě 4.
+
 ## POST /attempts
 
 Zahájí skutečný pokus až po lokální kontrole energie. Tento jeden dodatečný request se dělá pouze při OTA. Tělo obsahuje povinné `attempt_id` (UUID generované a uložené klientem), `offer_id` a `from_firmware` ve stejném tvaru jako `firmware` v check-inu.
@@ -149,6 +151,14 @@ Správcovské JSON operace jsou pod `/api/v1/admin`, UI pod `/admin`. Používaj
 | GET /devices/{id}/history | Filtry `kind`, `since`, `until`, případně `release_id` | 200, společná časová osa |
 
 Textové identifikátory kompatibility mají 1–64 ASCII znaků `[A-Za-z0-9._-]`, jméno zařízení 1–128 znaků. Upload `metadata` obsahuje `product`, `hardware_revision`, `chip`, `ota_layout`, `signing_profile`, `build`, `version`; `notes` je volitelné. Server vypočítá velikost a hash, nepřebírá je od správce. Seznamy nikdy nevracejí token/digest hesla. Správcovské změny se auditují.
+
+### Zařízení a přiřazení
+
+Založení zařízení a rotace vracejí `id` a nový `token`. Uložte token při přijetí odpovědi a použijte ho jako Bearer při příštím check-inu. Odvolání vrací `204` a zachovává identitu zařízení, přiřazení a historii. Token pozbývá platnosti po commitu rotace nebo odvolání.
+
+Seznam zařízení filtruje podle `product` a `state` (`never_seen`, `online`, `offline`). Zařízení je `offline` po více než 60 minutách bez kontaktu. Detail vedle posledního kontaktu, baterie, RSSI a kapacity slotu uvádí `observed_firmware` a `last_confirmed_firmware` zvlášť. Pozorování cílového hashe přes check-in samo nepotvrdí aktualizaci.
+
+Přiřazení filtrujte podle `device_id`, `release_id` a `state` (`active`, `cancelled`, `completed`). Pokud stanice kapacitu neaktivního slotu ještě nenahlásila, správce může kompatibilní vydání přiřadit. Server ověří skutečnou kapacitu při první nabídce. Shodný hash vrací `already_running`. Stejný nebo starší build s odlišným hashem je `incompatible`. Zrušení aktivního přiřazení uchová první čas a důvod, při opakování vrátí stejný stav. Dokončené přiřazení vrátí při pokusu o zrušení `409 deployment_completed`.
 
 ### Firmware v administraci
 
