@@ -129,6 +129,8 @@ def add_attempt_routes(router: APIRouter) -> None:
             db.execute(text("BEGIN IMMEDIATE"))
             now = request.app.state.clock()
             device = authenticate_device(authorization, db)
+            request.state.device_id = device.id
+            request.state.attempt_id = str(body.attempt_id)
             expire_attempts(db, device.id, settings, now)
             # Timeouts are independent evidence and persist even when this start is denied.
             error = None

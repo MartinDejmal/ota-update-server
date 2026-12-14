@@ -58,6 +58,8 @@ def add_checkin_routes(router: APIRouter) -> None:
             db.execute(text("BEGIN IMMEDIATE"))
             now = request.app.state.clock()
             device = authenticate_device(authorization, db)
+            request.state.device_id = device.id
+            request.state.attempt_ids = [str(event.attempt_id) for event in body.events]
             dedup = db.get(RequestDedup, (device.id, request_id))
             if dedup and dedup.expires_at > now:
                 if dedup.body_digest != digest:
@@ -118,6 +120,7 @@ def add_checkin_routes(router: APIRouter) -> None:
             manifest = None
             if deployment:
                 contact.deployment_id = deployment.id
+                request.state.deployment_id = deployment.id
                 release = db.get(Release, deployment.release_id)
                 decision = (
                     release_eligibility(

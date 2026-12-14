@@ -13,7 +13,7 @@ from alembic.util.exc import CommandError
 from sqlalchemy import URL, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
-HEAD_REVISION = "0004_history_indexes"
+HEAD_REVISION = "0005_maintenance"
 
 
 def migration_config() -> Config:

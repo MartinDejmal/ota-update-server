@@ -19,9 +19,21 @@ class ReleaseResponse(BaseModel):
     created_at: datetime
     withdrawn_at: datetime | None
     sha256: str
-    availability: Literal["available", "withdrawn", "missing", "invalid", "unreadable"]
+    availability: Literal[
+        "available",
+        "withdrawn",
+        "missing",
+        "invalid",
+        "unreadable",
+        "size_mismatch",
+        "sha256_mismatch",
+        "unsafe_path",
+    ]
     available: bool
     image_metadata: dict[str, Any] | None
+    integrity_status: str = "unchecked"
+    integrity_checked_at: datetime | None = None
+    integrity_reason: str | None = None
 
 
 class ReleaseList(BaseModel):

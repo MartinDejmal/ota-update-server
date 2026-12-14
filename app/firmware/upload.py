@@ -18,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from app.db.models import AdminCredential, AdminSession, Release
 from app.errors import APIError
 from app.firmware.artifacts import publish_artifact, validate_artifact
+from app.firmware.staging import staging_lock
 from app.schemas import ReleaseMetadata
 from app.security.admin import COOKIE
 from app.security.admin import digest as token_digest
@@ -211,10 +212,12 @@ async def receive_upload(request: Request):
     ):
         raise APIError(415, "invalid_multipart_type")
     maximum = request.app.state.settings.max_firmware_bytes
-    descriptor, filename = tempfile.mkstemp(dir=request.app.state.storage.tmp_dir, suffix=".upload")
+    descriptor, filename = tempfile.mkstemp(
+        dir=request.app.state.storage.tmp_dir, prefix="ota-upload-", suffix=".upload"
+    )
     path = Path(filename)
     try:
-        with os.fdopen(descriptor, "wb") as file:
+        with os.fdopen(descriptor, "wb") as file, staging_lock(path):
             staged = StagedMultipart(path, file, maximum)
             parser = MultipartParser(boundary, staged.callbacks())
             received = 0
@@ -229,3 +232,4 @@ async def receive_upload(request: Request):
         raise APIError(422, "invalid_multipart") from None
     finally:
         path.unlink(missing_ok=True)
+        path.with_suffix(".lock").unlink(missing_ok=True)

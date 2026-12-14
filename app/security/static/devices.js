@@ -56,6 +56,13 @@
     more.hidden = !cursor;
   }
   if (list) {
+    api('/overview').then(counts => {
+      for (const node of document.querySelectorAll('[data-counter]')) {
+        node.textContent = counts[node.dataset.counter];
+      }
+    }).catch(() => {
+      document.getElementById('overview-note').textContent = 'Provozní přehled nelze načíst. Obnovte stránku.';
+    });
     filters.addEventListener('submit', event => {
       event.preventDefault();
       filterQuery = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value)).toString();

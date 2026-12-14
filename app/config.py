@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     max_concurrent_downloads: int = Field(default=4, gt=0)
     max_concurrent_uploads: int = Field(default=1, gt=0)
     trusted_proxy_ips: str = ""
+    request_rate_limit: int = Field(default=600, gt=0)
+    checkin_rate_limit: int = Field(default=120, gt=0)
+    request_rate_window_seconds: int = Field(default=60, gt=0)
+    max_rate_limit_clients: int = Field(default=10000, gt=0)
     admin_session_ttl_seconds: int = Field(default=28800, gt=0)
     admin_login_limit: int = Field(default=5, gt=0)
     admin_login_window_seconds: int = Field(default=300, gt=0)

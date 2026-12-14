@@ -44,7 +44,7 @@ class ContractMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        trace = str(uuid4())
+        trace = scope.setdefault("state", {}).get("trace_id") or str(uuid4())
         scope.setdefault("state", {})["trace_id"] = trace
         headers = dict(scope.get("headers", []))
         path = scope.get("path", "")
@@ -117,7 +117,10 @@ class ContractMiddleware:
 
 
 def install_api_contract(app: FastAPI) -> None:
+    from app.traffic import TrafficMiddleware
+
     app.add_middleware(ContractMiddleware)
+    app.add_middleware(TrafficMiddleware, settings=app.state.settings)
 
     @app.exception_handler(APIError)
     async def domain_error(request: Request, exc: APIError) -> Response:

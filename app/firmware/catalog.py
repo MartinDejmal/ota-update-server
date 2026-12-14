@@ -23,6 +23,8 @@ def release_availability(directory: Path, release: Release) -> str:
         return "withdrawn"
     if release.state != "available":
         return "invalid"
+    if release.integrity_status not in (None, "unchecked", "ok"):
+        return release.integrity_status
     key = f"{release.artifact_sha256}.bin"
     if (
         len(release.artifact_sha256) != 64
@@ -67,6 +69,9 @@ def release_response(release: Release, directory: Path) -> dict:
         "availability": availability,
         "available": availability == "available",
         "image_metadata": release.image_metadata,
+        "integrity_status": release.integrity_status,
+        "integrity_checked_at": release.integrity_checked_at,
+        "integrity_reason": release.integrity_reason,
     }
 
 

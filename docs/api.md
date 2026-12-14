@@ -160,6 +160,10 @@ Seznam zařízení filtruje podle `product` a `state` (`never_seen`, `online`, `
 
 Přiřazení filtrujte podle `device_id`, `release_id` a `state` (`active`, `cancelled`, `completed`). Pokud stanice kapacitu neaktivního slotu ještě nenahlásila, správce může kompatibilní vydání přiřadit. Server ověří skutečnou kapacitu při první nabídce. Shodný hash vrací `already_running`. Stejný nebo starší build s odlišným hashem je `incompatible`. Zrušení aktivního přiřazení uchová první čas a důvod, při opakování vrátí stejný stav. Dokončené přiřazení vrátí při pokusu o zrušení `409 deployment_completed`.
 
+### Provozní přehled
+
+`GET /api/v1/admin/overview` vrací počty `offline` (známý poslední kontakt starší než hodinu), `unknown`, `failed`, `rolled_back` (pokusy) a `unavailable` (nedostupná vydání v nabídce). Vyžaduje relaci správce. Výpadek kontaktu nemění výsledek pokusu.
+
 ### Historie stanice
 
 `GET /api/v1/admin/devices/{id}/history` vrací stránku `items` a `next_cursor`. Vyžaduje session správce. Volitelný `kind` vybírá `check_in`, `offer`, `firmware_observation`, `attempt`, `download` nebo `ota_event`. Časové hranice `since` a `until` jsou včetně mezí, ve formátu RFC 3339 s časovým posunem. Lze přidat `release_id` a `deployment_id`. Při stránkování ponechte filtry a předejte vrácený kurzor jako `cursor`.
@@ -190,7 +194,7 @@ Mimo čekání je `next_retry_at` null. Po ověření stanice lze u čekajícíh
 
 Server přijímá samostatné ESP-IDF aplikační obrazy pro `esp32`, `esp32s2`, `esp32c2`, `esp32c3`, `esp32s3`, `esp32c6`, `esp32h2` a `esp32p4`. Kontroluje hlavičky, délky segmentů, aplikační popis, kontrolní součet a připojený SHA-256, pokud je v obrazu přítomen. Podporuje také obrazy se zarovnaným podpisovým sektorem Secure Boot V2. Podpisové klíče a kryptografické ověření podpisu patří do procesu podepisování a do firmware stanice. Server ukládá přesné dodané bajty a kontroluje strukturu podpisového sektoru. [Formát aplikačního obrazu](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html) · [Secure Boot V2](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/security/secure-boot-v2.html)
 
-`GET /api/v1/admin/releases` podporuje filtry `product`, `hardware_revision` a `state` (`available` nebo `withdrawn`). Filtr `state` pracuje s uloženým stavem vydání. Pole `availability` v každé položce a v detailu navíc rozlišuje `available`, `withdrawn`, `missing`, `invalid` a `unreadable`. Příznak `available` shrnuje dostupnost pro distribuci. Kontrola dostupnosti ověřuje cestu, typ, velikost a čitelnost souboru.
+`GET /api/v1/admin/releases` podporuje filtry `product`, `hardware_revision` a `state` (`available` nebo `withdrawn`). Filtr `state` pracuje s uloženým stavem vydání. Pole `availability` v každé položce a v detailu navíc rozlišuje `available`, `withdrawn`, `missing`, `invalid` a `unreadable`. Po [auditu integrity](maintenance.md) se navíc mohou objevit `size_mismatch`, `sha256_mismatch` nebo `unsafe_path`. Výsledek, čas a důvod auditu jsou v `integrity_status`, `integrity_checked_at` a `integrity_reason`. Příznak `available` shrnuje dostupnost pro distribuci. Kontrola dostupnosti ověřuje cestu, typ, velikost a čitelnost souboru.
 
 Detail vrací také `image_metadata`. V `verified` jsou `chip` a `version` ověřené z obrazu. V `declared` jsou názvy polí dodaných správcem a `signature_verification` uvádí `device`. U záznamů, které předcházejí této migraci, má pole hodnotu `null`.
 

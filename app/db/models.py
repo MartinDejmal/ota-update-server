@@ -93,6 +93,11 @@ class Release(Identified, Compatibility, Base):
     state: Mapped[str] = mapped_column(String(16), default="available")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
     withdrawn_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    integrity_status: Mapped[str] = mapped_column(
+        String(24), default="unchecked", server_default="unchecked"
+    )
+    integrity_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    integrity_reason: Mapped[str | None] = mapped_column(Text)
 
 
 class Deployment(Identified, Base):
@@ -139,6 +144,8 @@ class CheckIn(Identified, Base):
 
 
 Index("ix_check_ins_device_time", CheckIn.device_id, CheckIn.received_at, CheckIn.id)
+Index("ix_check_ins_retention", CheckIn.received_at, CheckIn.id)
+Index("ix_check_ins_offer_id", CheckIn.offer_id)
 
 
 class RequestDedup(Base):
@@ -165,6 +172,9 @@ class Offer(Identified, Base):
     retry_generation: Mapped[int] = mapped_column(server_default="0")
 
 
+Index("ix_offers_check_in_id", Offer.check_in_id)
+
+
 class Attempt(Identified, Base):
     __tablename__ = "ota_attempts"
     __table_args__ = (Index("ix_attempts_device_time", "device_id", "started_at", "id"),)
@@ -189,6 +199,9 @@ Index(
     unique=True,
     sqlite_where=Attempt.status.in_(["started", "image_verified"]),
 )
+
+
+Index("ix_attempts_offer_id", Attempt.offer_id)
 
 
 class OtaEvent(Identified, Base):
@@ -229,6 +242,9 @@ class FirmwareObservation(Identified, Base):
     firmware: Mapped[Any] = mapped_column(JSONText())
 
 
+Index("ix_observations_check_in_id", FirmwareObservation.check_in_id)
+
+
 class AdminCredential(Base):
     __tablename__ = "admin_credentials"
     __table_args__ = (CheckConstraint("id = 1"),)
@@ -258,3 +274,10 @@ class AdminAudit(Identified, Base):
     received_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
     change_json: Mapped[Any] = mapped_column(JSONText(), default=dict)
     reason: Mapped[str | None] = mapped_column(Text)
+
+
+class MaintenanceLease(Base):
+    __tablename__ = "maintenance_leases"
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner: Mapped[str] = mapped_column(String(36))
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime())

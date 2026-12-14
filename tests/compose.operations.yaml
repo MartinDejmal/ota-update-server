@@ -1,0 +1,36 @@
+services:
+  caddy:
+    ports: !reset []
+    networks:
+      backend:
+        aliases: [caddy.localhost]
+    restart: "no"
+  ota-server:
+    restart: "no"
+    environment:
+      MAX_CONCURRENT_DOWNLOADS: "1"
+      CHECKIN_RATE_LIMIT: "5"
+      REQUEST_RATE_WINDOW_SECONDS: "120"
+    volumes:
+      - ./tests/operations_probe.py:/tmp/probe.py:ro
+  archive:
+    image: ${COMPOSE_PROJECT_NAME}-ota-server
+    network_mode: none
+    environment:
+      PUBLIC_BASE_URL: https://localhost
+      DATA_DIR: /source
+    volumes:
+      - ota-data:/source:ro
+      - backup:/data
+  restore:
+    image: ${COMPOSE_PROJECT_NAME}-ota-server
+    network_mode: none
+    environment:
+      PUBLIC_BASE_URL: https://localhost
+    volumes:
+      - recovered:/data
+      - ./tests/operations_probe.py:/tmp/probe.py:ro
+      - backup:/backup:ro
+volumes:
+  backup:
+  recovered:

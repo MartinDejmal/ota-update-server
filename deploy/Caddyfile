@@ -1,0 +1,19 @@
+{
+	admin off
+	auto_https disable_redirects
+	# Application access logs are allowlisted. Proxy errors can contain raw
+	# request URIs and headers, so do not record request/error dumps here.
+	log default {
+		output discard
+	}
+}
+
+https://{$OTA_DOMAIN} {
+	reverse_proxy {$OTA_UPSTREAM:ota-server:8000} {
+		header_up -Forwarded
+		header_up -Accept-Encoding
+		transport http {
+			compression off
+		}
+	}
+}

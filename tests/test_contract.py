@@ -22,6 +22,7 @@ def body():
 @pytest.fixture
 def client():
     app = FastAPI()
+    app.state.settings = Settings(public_base_url="https://ota.example.org")
     install_api_contract(app)
 
     @app.post("/api/v1/check-in")

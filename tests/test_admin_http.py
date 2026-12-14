@@ -125,3 +125,60 @@ def test_audit_and_domain_change_are_atomic(setup):
     assert client.post("/api/v1/admin/mutate", headers={"X-CSRF-Token": csrf}).status_code == 200
     with database.session() as db:
         assert db.get(AdminCredential, 1).username == "updated"
+
+
+def test_operational_overview_distinguishes_contact_and_outcome(setup):
+    from app.db.models import Attempt, Deployment, Device, Offer, Release
+
+    client, database, clock = setup
+    endpoint = "/api/v1/admin/overview"
+    assert client.get(endpoint).status_code == 401
+    assert login(client).status_code == 303
+    compatibility = {
+        "product": "test",
+        "chip": "esp32",
+        "ota_layout": "ab",
+        "hardware_revision": "1",
+        "signing_profile": "demo",
+    }
+    with database.session() as db, db.begin():
+        device = Device(
+            name="offline", last_seen_at=clock[0] - timedelta(minutes=60), **compatibility
+        )
+        release = Release(
+            build=43,
+            version="1",
+            size=4,
+            storage_key="a" * 64 + ".bin",
+            artifact_sha256="a" * 64,
+            **compatibility,
+        )
+        db.add_all([device, release, Device(name="never", **compatibility)])
+        db.flush()
+        deployment = Deployment(device_id=device.id, release_id=release.id)
+        db.add(deployment)
+        db.flush()
+        offer = Offer(deployment_id=deployment.id, expires_at=clock[0], manifest={})
+        db.add(offer)
+        db.flush()
+        for state in ("unknown", "rolled_back", "failed", "failed", "confirmed"):
+            db.add(
+                Attempt(
+                    device_id=device.id,
+                    deployment_id=deployment.id,
+                    offer_id=offer.id,
+                    status=state,
+                    body_digest="test",
+                    from_firmware={},
+                    to_firmware={},
+                )
+            )
+    counts = {"offline": 0, "unknown": 1, "failed": 2, "rolled_back": 1, "unavailable": 1}
+    assert client.get(endpoint).json() == counts
+    clock[0] += timedelta(seconds=1)
+    assert client.get(endpoint).json() == counts | {"offline": 1}
+    (database.path.parent / "firmware" / release.storage_key).write_bytes(b"test")
+    assert client.get(endpoint).json() == counts | {"offline": 1, "unavailable": 0}
+    with database.session() as db, db.begin():
+        db.get(Release, release.id).integrity_status = "sha256_mismatch"
+    assert client.get(endpoint).json() == counts | {"offline": 1}

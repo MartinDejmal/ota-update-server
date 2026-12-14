@@ -152,6 +152,9 @@ def add_download_routes(router: APIRouter) -> None:
             with request.app.state.database.session() as db, db.begin():
                 db.execute(text("BEGIN IMMEDIATE"))
                 device = authenticate_device(authorization, db)
+                request.state.device_id = device.id
+                request.state.attempt_id = str(attempt_id)
+                request.state.release_id = str(release_id)
                 now = request.app.state.clock()
                 expire_attempts(db, device.id, request.app.state.settings, now)
                 attempt = db.get(Attempt, str(attempt_id))
