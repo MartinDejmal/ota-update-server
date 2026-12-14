@@ -1,0 +1,46 @@
+services:
+  ota-server:
+    build: .
+    init: true
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?Set the public HTTPS address}
+      DATA_DIR: /data
+      DISPLAY_TIMEZONE: ${DISPLAY_TIMEZONE:-Europe/Prague}
+      MAX_FIRMWARE_BYTES: ${MAX_FIRMWARE_BYTES:-8388608}
+      CHECKIN_RETENTION_DAYS: ${CHECKIN_RETENTION_DAYS:-90}
+      OFFER_TTL_SECONDS: ${OFFER_TTL_SECONDS:-600}
+      ATTEMPT_IDLE_TIMEOUT_SECONDS: ${ATTEMPT_IDLE_TIMEOUT_SECONDS:-1800}
+      RETRY_BACKOFF_SECONDS: ${RETRY_BACKOFF_SECONDS:-21600}
+      MAX_ATTEMPTS_PER_GENERATION: ${MAX_ATTEMPTS_PER_GENERATION:-3}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-}
+      MAX_CONCURRENT_DOWNLOADS: ${MAX_CONCURRENT_DOWNLOADS:-4}
+      MAX_CONCURRENT_UPLOADS: ${MAX_CONCURRENT_UPLOADS:-1}
+      ADMIN_SESSION_TTL_SECONDS: ${ADMIN_SESSION_TTL_SECONDS:-28800}
+      ADMIN_LOGIN_LIMIT: ${ADMIN_LOGIN_LIMIT:-5}
+      ADMIN_LOGIN_WINDOW_SECONDS: ${ADMIN_LOGIN_WINDOW_SECONDS:-300}
+    volumes:
+      - ota-data:/data
+    ports:
+      - "127.0.0.1:${OTA_PORT:-8000}:8000"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "ota-server", "healthcheck", "--url", "http://127.0.0.1:8000/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  ota-data:

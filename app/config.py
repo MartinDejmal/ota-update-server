@@ -1,0 +1,83 @@
+"""Validated runtime settings. Loading settings never creates directories."""
+
+from ipaddress import ip_network
+from pathlib import Path
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    public_base_url: str
+    data_dir: Path = Path("/data")
+    display_timezone: str = "Europe/Prague"
+    max_firmware_bytes: int = Field(default=8388608, gt=0)
+    checkin_retention_days: int = Field(default=90, gt=0)
+    offer_ttl_seconds: int = Field(default=600, gt=0)
+    attempt_idle_timeout_seconds: int = Field(default=1800, gt=0)
+    retry_backoff_seconds: int = Field(default=21600, gt=0)
+    max_attempts_per_generation: int = Field(default=3, gt=0)
+    max_concurrent_downloads: int = Field(default=4, gt=0)
+    max_concurrent_uploads: int = Field(default=1, gt=0)
+    trusted_proxy_ips: str = ""
+    admin_session_ttl_seconds: int = Field(default=28800, gt=0)
+    admin_login_limit: int = Field(default=5, gt=0)
+    admin_login_window_seconds: int = Field(default=300, gt=0)
+
+    @field_validator("public_base_url")
+    @classmethod
+    def https_url(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if "\\" in value or any(ord(c) < 33 or ord(c) == 127 for c in value):
+            raise ValueError("PUBLIC_BASE_URL contains invalid characters")
+        if (
+            parts.scheme != "https"
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+            or parts.query
+            or parts.fragment
+            or "?" in value
+            or "#" in value
+            or any(c.isspace() for c in value)
+        ):
+            raise ValueError(
+                "PUBLIC_BASE_URL must be an absolute HTTPS URL without credentials or query"
+            )
+        _ = parts.port
+        return value.rstrip("/")
+
+    @field_validator("display_timezone")
+    @classmethod
+    def timezone_exists(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (KeyError, ValueError) as exc:
+            raise ValueError("DISPLAY_TIMEZONE must name an IANA timezone") from exc
+        return value
+
+    @field_validator("trusted_proxy_ips")
+    @classmethod
+    def explicit_proxy_networks(cls, value: str) -> str:
+        if value:
+            for entry in value.split(","):
+                network = ip_network(entry.strip(), strict=False)
+                if network.prefixlen == 0:
+                    raise ValueError("Proxy trust must use explicit addresses or limited networks")
+        return value
+
+    @property
+    def firmware_dir(self) -> Path:
+        return self.data_dir / "firmware"
+
+    @property
+    def tmp_dir(self) -> Path:
+        return self.data_dir / "tmp"
+
+
+def firmware_url(settings: Settings, release_id: object) -> str:
+    return f"{settings.public_base_url}/api/v1/releases/{release_id}/firmware"

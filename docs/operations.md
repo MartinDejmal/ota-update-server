@@ -4,13 +4,13 @@
 
 Jedna instance Linux kontejneru, jeden Uvicorn worker, lokální persistentní volume pro SQLite i binárky. TLS ukončuje existující proxy nebo samostatný Caddy kontejner. Přímý backendový port není dostupný z internetu. CPU architektura hostitele se zohlední při sestavení image; ARM64 i AMD64 se ověří až v implementační CI.
 
-Následující Compose je návrh nasazení, nikoli dnes funkční balíček. `Dockerfile`, příkazy `ota-server` i aplikace budou vytvořeny v implementaci:
+Etapa 1 dodává [Compose](../compose.yaml), [Dockerfile](../Dockerfile) a příkazy pro migrace, přihlášení správce, provoz a kontrolu připravenosti. Níže je přehled bezpečnostního nastavení. Aktuální spustitelná konfigurace je v compose.yaml a příkazy prvního spuštění v README. Distribuci firmware, retenční údržbu a online správu zařízení doplní další etapy.
 
 ```yaml
 services:
   ota-server:
     build: .
-    command: ["ota-server", "serve", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    command: ["serve", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
     init: true
     restart: unless-stopped
     user: "10001:10001"

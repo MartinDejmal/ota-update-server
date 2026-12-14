@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="cs"><meta charset="utf-8"><title>Přihlášení – OTA</title>
+<body><main><h1>Přihlášení správce</h1>
+<form method="post" action="/admin/login">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label>Uživatelské jméno <input name="username" autocomplete="username" required maxlength="128"></label>
+<label>Heslo <input type="password" name="password" autocomplete="current-password" required></label>
+<button>Přihlásit se</button></form></main></body></html>

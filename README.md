@@ -4,7 +4,42 @@ Server pro distribuci firmware do bateriových a solárních ESP32 zařízení, 
 
 Zařízení při probuzení kontaktuje server přes HTTPS, oznámí běžící firmware a získá případný OTA manifest. Server uchovává binárky, přiřazení aktualizací a historii kontaktů i výsledků.
 
-**Stav projektu:** implementační specifikace, revize 1, 2026-10-23. Aplikace, Docker image ani ESP32 handler zatím nejsou implementované. Konfigurační příklady popisují cílovou implementaci.
+Etapa 1 zavádí databázové migrace, ověřované nastavení, přihlášení správce, ochranu CSRF, audit a Docker provoz. Distribuci firmware a správu stanic doplní následující etapy podle issues #9–#27.
+
+## Spuštění v Dockeru
+
+Nastavte `PUBLIC_BASE_URL` na veřejnou HTTPS adresu instalace a spusťte migraci před serverem.
+
+```bash
+export PUBLIC_BASE_URL=https://ota.example.cz
+docker compose build
+docker compose run --rm ota-server db upgrade
+docker compose run --rm -it ota-server admin create
+docker compose up --detach --wait
+```
+
+Backend je dostupný na localhost portu 8000, volitelně změněném přes `OTA_PORT`. Připojte HTTPS reverzní proxy na tento port. Přihlášení pod `/admin/login` používá cookie Secure a vyžaduje HTTPS. Heslo se zadává interaktivně. Správu přihlašování poskytují také `admin reset-password` a `admin revoke-sessions`.
+
+Data jsou v named volume `ota-data`. Proces běží s UID/GID 10001 a zapisuje pouze do `/data`. Pro bind mount připravte na Linux hostu adresář a přidělte mu toto vlastnictví před startem. Existující nečíslovaná databáze prototypu vyžaduje zálohu a samostatný převod podle [provozní dokumentace](docs/operations.md).
+
+Pro původní databázi prototypu není připravený automatický konvertor. Zastavte její zápisy, zálohujte celé původní volume a zachovejte je pro případný převod dat. Novou instalaci připravte v jiném Compose projektu s novým volume a spusťte migraci na čisté databázi. Převod starých dat vyžaduje samostatně ověřený migrační postup před připojením produkčních zařízení.
+
+`GET /health/live` ověřuje proces, `GET /health/ready` kontroluje schéma i zapisovatelnost storage. Nekompatibilní databáze zabrání startu serveru. Výměna kontejneru zachová data.
+
+## Lokální vývoj a kontroly
+
+Projekt používá Python 3.12.12 a uv 0.13.15. Závislosti jsou připnuté v `uv.lock`.
+
+```bash
+uv sync --locked
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy app
+uv run pytest
+bash tests/smoke-compose.sh
+```
+
+Pro lokální server nastavte `DATA_DIR` a `PUBLIC_BASE_URL`, potom spusťte `uv run ota-server db upgrade` a `uv run ota-server serve --host 127.0.0.1`. Testovací sada používá izolované adresáře. Compose smoke test vytváří vlastní projekt a po ověření maže pouze jeho dočasné kontejnery a volume.
 
 ## Dokumentace
 

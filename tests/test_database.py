@@ -1,0 +1,214 @@
+import sqlite3
+from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import delete, inspect, text
+from sqlalchemy.exc import IntegrityError
+
+from app.db import Database, SchemaError
+from app.db.models import Attempt, CheckIn, Deployment, Device, Offer, Release, RequestDedup
+
+
+@pytest.fixture
+def database(tmp_path):
+    db = Database(SimpleNamespace(data_dir=tmp_path))
+    db.upgrade()
+    yield db
+    db.dispose()
+
+
+def seed(database):
+    with database.session() as session:
+        compatibility = {
+            "product": "meteo",
+            "hardware_revision": "v1",
+            "chip": "esp32",
+            "ota_layout": "ab",
+            "signing_profile": "prod",
+        }
+        session.add(Device(id="device", name="test", **compatibility))
+        session.add(
+            Release(
+                id="release",
+                build=1,
+                version="1",
+                artifact_sha256="a" * 64,
+                size=1,
+                storage_key="a.bin",
+                **compatibility,
+            )
+        )
+        session.commit()
+        session.add(Deployment(id="deployment", device_id="device", release_id="release"))
+        session.commit()
+        session.add(
+            CheckIn(
+                id="contact",
+                device_id="device",
+                request_id="request",
+                firmware={},
+                decision="offered",
+            )
+        )
+        session.commit()
+        session.add(
+            Offer(
+                id="offer",
+                deployment_id="deployment",
+                check_in_id="contact",
+                expires_at=datetime.now(UTC),
+                manifest={},
+            )
+        )
+        session.commit()
+
+
+def test_upgrade_restart_and_pragmas(database):
+    database.upgrade()
+    database.verify_schema()
+    seed(database)
+    database.dispose()
+    database.verify_schema()
+    with database.engine.connect() as connection:
+        assert connection.exec_driver_sql("PRAGMA journal_mode").scalar() == "wal"
+        assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+        assert connection.exec_driver_sql("PRAGMA synchronous").scalar() == 2
+        assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar() == 5000
+        assert len(inspect(connection).get_table_names()) == 14
+
+
+def test_distinct_sessions_enforce_single_active_and_open(database):
+    seed(database)
+    with database.session() as second:
+        second.add(Deployment(device_id="device", release_id="release"))
+        with pytest.raises(IntegrityError):
+            second.commit()
+    fields = {
+        "offer_id": "offer",
+        "device_id": "device",
+        "deployment_id": "deployment",
+        "body_digest": "b" * 64,
+        "from_firmware": {},
+        "to_firmware": {},
+    }
+    with database.session() as first:
+        first.add(Attempt(id="attempt", **fields))
+        first.commit()
+    with database.session() as second:
+        second.add(Attempt(**fields))
+        with pytest.raises(IntegrityError):
+            second.commit()
+    with database.session() as session:
+        session.add(Deployment(device_id="missing", release_id="release"))
+        with pytest.raises(IntegrityError):
+            session.commit()
+
+
+def test_contact_retention_keeps_attempt_and_dedup_with_utc(database):
+    seed(database)
+    expires = datetime(2026, 12, 14, 14, tzinfo=timezone(timedelta(hours=2)))
+    with database.session() as session:
+        session.add(
+            RequestDedup(
+                device_id="device",
+                request_id="request",
+                body_digest="d",
+                response={},
+                expires_at=expires,
+            )
+        )
+        session.add(
+            Attempt(
+                id="attempt",
+                offer_id="offer",
+                device_id="device",
+                deployment_id="deployment",
+                body_digest="b",
+                from_firmware={},
+                to_firmware={},
+            )
+        )
+        session.commit()
+        session.execute(delete(CheckIn))
+        session.commit()
+    with database.session() as session:
+        assert session.get(Offer, "offer").check_in_id is None
+        assert session.get(Attempt, "attempt") is not None
+        persisted = session.get(RequestDedup, ("device", "request"))
+        assert persisted.expires_at == expires
+        assert persisted.expires_at.utcoffset() == timedelta(0)
+        assert persisted.expires_at <= expires
+
+
+def test_legacy_and_unknown_schema_refused_without_change(tmp_path):
+    path = tmp_path / "ota.sqlite"
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE devices (id TEXT)")
+        connection.execute("INSERT INTO devices VALUES ('legacy')")
+    before = path.read_bytes()
+    database = Database(SimpleNamespace(data_dir=tmp_path))
+    with pytest.raises(SchemaError):
+        database.upgrade()
+    assert path.read_bytes() == before
+    with pytest.raises(SchemaError):
+        database.verify_schema()
+    database.dispose()
+
+
+def test_wrong_revision_refused(database):
+    with database.engine.begin() as connection:
+        connection.execute(text("UPDATE alembic_version SET version_num='future'"))
+    with pytest.raises(SchemaError):
+        database.verify_schema()
+    with pytest.raises(SchemaError):
+        database.upgrade()
+
+
+def test_failed_migration_rolls_back_ddl(tmp_path, monkeypatch):
+    from app.db import command
+
+    database = Database(SimpleNamespace(data_dir=tmp_path))
+
+    def failed_upgrade(config, revision):
+        connection = config.attributes["connection"]
+        connection.exec_driver_sql("CREATE TABLE partial_schema (id TEXT)")
+        raise RuntimeError("simulated migration failure")
+
+    monkeypatch.setattr(command, "upgrade", failed_upgrade)
+    with pytest.raises(RuntimeError, match="simulated migration failure"):
+        database.upgrade()
+    with database.engine.connect() as connection:
+        assert inspect(connection).get_table_names() == []
+    database.dispose()
+
+
+def test_concurrent_upgrade(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    # Alembic's EnvironmentContext is global within a process. Separate processes
+    # would use SQLite's same write lock; test the lock directly with two engines.
+    first = Database(SimpleNamespace(data_dir=tmp_path))
+    first.upgrade()
+    second = Database(SimpleNamespace(data_dir=tmp_path))
+    with first.engine.connect() as held:
+        held.exec_driver_sql("BEGIN IMMEDIATE")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            waiting = pool.submit(second.upgrade)
+            held.commit()
+            waiting.result(timeout=10)
+    first.verify_schema()
+    second.verify_schema()
+    first.dispose()
+    second.dispose()
+
+
+def test_frozen_migration_matches_models(database):
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+
+    from app.db.models import Base
+
+    with database.engine.connect() as connection:
+        context = MigrationContext.configure(connection)
+        assert compare_metadata(context, Base.metadata) == []
