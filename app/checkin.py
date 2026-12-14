@@ -2,21 +2,18 @@
 
 import hashlib
 import json
-from datetime import datetime, timedelta
-from typing import Annotated, Literal
+from datetime import timedelta
+from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Request, Security
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import func, select, text
-from sqlalchemy.orm import Session
+from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy import select, text
 
-from app.config import Settings, firmware_url
+from app.config import firmware_url
 from app.db.models import (
-    Attempt,
     CheckIn,
     Deployment,
-    Device,
     FirmwareObservation,
     Offer,
     Release,
@@ -24,51 +21,10 @@ from app.db.models import (
 )
 from app.deployments import release_eligibility
 from app.errors import APIError
+from app.events import accept_events
+from app.policy import attempt_decision, expire_attempts
 from app.schemas import CheckInIn, CheckInResponse, ErrorResponse
-from app.security.device import authenticate_device
-
-device_bearer = HTTPBearer(scheme_name="DeviceBearer", auto_error=False)
-
-
-def attempt_decision(
-    db: Session, device: Device, deployment: Deployment, settings: Settings, now: datetime
-) -> Literal["attempt_active", "attempt_result_unknown", "release_blocked", "retry_backoff"] | None:
-    opened = db.scalar(
-        select(Attempt).where(
-            Attempt.device_id == device.id,
-            Attempt.status.in_(["started", "image_verified"]),
-        )
-    )
-    if opened:
-        return "attempt_active"
-    generation = (
-        Attempt.deployment_id == deployment.id,
-        Attempt.retry_generation == deployment.retry_generation,
-    )
-    latest = db.scalar(
-        select(Attempt)
-        .where(*generation)
-        .order_by(Attempt.started_at.desc(), Attempt.id.desc())
-        .limit(1)
-    )
-    if latest is None:
-        return None
-    if latest.status == "unknown":
-        return "attempt_result_unknown"
-    if latest.status in ("confirmed", "rolled_back"):
-        return "release_blocked"
-    count = db.execute(select(func.count()).select_from(Attempt).where(*generation)).scalar_one()
-    if count >= settings.max_attempts_per_generation:
-        return "release_blocked"
-    if latest.status == "failed":
-        if latest.error_code not in {"network_timeout", "flash_write_failed", "power_low"}:
-            return "release_blocked"
-        # A missing closure timestamp is insufficient evidence to retry safely.
-        if latest.closed_at is None:
-            return "attempt_result_unknown"
-        if now < latest.closed_at + timedelta(seconds=settings.retry_backoff_seconds):
-            return "retry_backoff"
-    return None
+from app.security.device import authenticate_device, device_bearer
 
 
 def add_checkin_routes(router: APIRouter) -> None:
@@ -78,7 +34,7 @@ def add_checkin_routes(router: APIRouter) -> None:
         responses={
             400: {"model": ErrorResponse, "description": "Malformed JSON"},
             401: {"model": ErrorResponse, "description": "Device credential required"},
-            409: {"model": ErrorResponse, "description": "Request conflict or events unavailable"},
+            409: {"model": ErrorResponse, "description": "Request or event conflict"},
             413: {"model": ErrorResponse, "description": "Request too large"},
             415: {"model": ErrorResponse, "description": "Expected JSON"},
             422: {"model": ErrorResponse, "description": "Invalid check-in"},
@@ -107,9 +63,8 @@ def add_checkin_routes(router: APIRouter) -> None:
                 if dedup.body_digest != digest:
                     raise APIError(409, "idempotency_conflict")
                 return dedup.response
-            # The common OTA event ingestion service will be connected in stage 4.
-            if body.events:
-                raise APIError(409, "events_not_supported")
+            expire_attempts(db, device.id, settings, now)
+            accepted = accept_events(db, device, body.events, now)
             if dedup:
                 db.delete(dedup)
                 db.flush()
@@ -231,7 +186,7 @@ def add_checkin_routes(router: APIRouter) -> None:
             response = {
                 "request_id": request_id,
                 "server_time": now.isoformat(),
-                "accepted_event_ids": [],
+                "accepted_event_ids": accepted,
                 "decision": decision,
                 "ota": manifest,
             }

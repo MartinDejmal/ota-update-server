@@ -123,3 +123,50 @@ def test_firmware_assignment_check_in_and_token_rotation(tmp_path):
             assert db.query(FirmwareObservation).filter_by(device_id=device_id).count() == 1
             assert db.get(Deployment, deployment_id).control_state == "cancelled"
             assert db.get(Device, device_id).last_confirmed_release_id is None
+
+        # Reassign the uploaded artifact, transfer it and confirm on the next boot.
+        assignment = admin.post(
+            "/api/v1/admin/deployments",
+            headers=csrf,
+            json={"device_id": device_id, "release_id": release_id},
+        )
+        assert assignment.status_code == 201
+        check_in["request_id"] = str(uuid4())
+        manifest = admin.post("/api/v1/check-in", json=check_in, headers=authorization).json()[
+            "ota"
+        ]
+        attempt_id = str(uuid4())
+        started = admin.post(
+            "/api/v1/attempts",
+            headers=authorization,
+            json={
+                "attempt_id": attempt_id,
+                "offer_id": manifest["offer_id"],
+                "from_firmware": check_in["firmware"],
+            },
+        )
+        assert started.status_code == 201
+        params = {"attempt_id": attempt_id}
+        assert admin.get(manifest["url"], headers=peer, params=params).status_code == 404
+        download = admin.get(manifest["url"], headers=authorization, params=params)
+        assert download.status_code == 200 and download.content == image_bytes()
+        detail = f"/api/v1/admin/devices/{device_id}"
+        assert admin.get(detail).json()["last_confirmed_firmware"] is None
+        now += timedelta(minutes=15)
+        target = {key: manifest[key] for key in ("build", "version", "sha256")}
+        event = {
+            "event_id": str(uuid4()),
+            "attempt_id": attempt_id,
+            "sequence": 1,
+            "status": "confirmed",
+            "running_firmware": target,
+        }
+        report = dict(check_in, request_id=str(uuid4()), firmware=target, events=[event])
+        result = admin.post("/api/v1/check-in", json=report, headers=authorization)
+        assert result.json()["accepted_event_ids"] == [event["event_id"]]
+        assert result.json()["ota"] is None
+        assert admin.get(manifest["url"], headers=authorization, params=params).status_code == 404
+        with database.session() as db:
+            assert db.get(Device, device_id).last_confirmed_release_id == release_id
+            assert db.get(Deployment, assignment.json()["id"]).control_state == "completed"
+            assert db.get(Deployment, deployment_id).control_state == "cancelled"

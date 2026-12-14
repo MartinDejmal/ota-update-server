@@ -81,7 +81,7 @@ Nabídka platí 10 minut pro zahájení pokusu. URL neobsahuje tajemství a vyž
 
 Idempotence check-inu je garantována 7 dní od prvního přijetí a je oddělená od retence historie. Nový wake cyklus používá nové UUID. V jedné transakci se přijmou všechny události, kontakt i rozhodnutí, nebo žádné; neplatná událost vrací `409/422` a klient ji nemá bez opravy opakovat ve stejné dávce donekonečna.
 
-V etapě 3 posílejte `events: []`. Neprázdná dávka vrátí `409 events_not_supported` bez zápisu kontaktu nebo událostí. Nabídka expirovaná během sedmidenního okna se při opakování vrací s původní expirací. Pro nové rozhodnutí použijte nové UUID. Příjem OTA událostí a stažení binárky se zapojí v etapě 4.
+Bez čekajících událostí posílejte `events: []`. Dávka se zpracuje stejnou službou jako u `POST /ota-events` před výběrem nové nabídky. Pokud některá událost selže, server neuloží ani kontakt, ani ostatní události z dávky. Opakování již přijatého check-inu vrací původní ACK i expiraci nabídky.
 
 ## POST /attempts
 
@@ -159,6 +159,20 @@ Založení zařízení a rotace vracejí `id` a nový `token`. Uložte token př
 Seznam zařízení filtruje podle `product` a `state` (`never_seen`, `online`, `offline`). Zařízení je `offline` po více než 60 minutách bez kontaktu. Detail vedle posledního kontaktu, baterie, RSSI a kapacity slotu uvádí `observed_firmware` a `last_confirmed_firmware` zvlášť. Pozorování cílového hashe přes check-in samo nepotvrdí aktualizaci.
 
 Přiřazení filtrujte podle `device_id`, `release_id` a `state` (`active`, `cancelled`, `completed`). Pokud stanice kapacitu neaktivního slotu ještě nenahlásila, správce může kompatibilní vydání přiřadit. Server ověří skutečnou kapacitu při první nabídce. Shodný hash vrací `already_running`. Stejný nebo starší build s odlišným hashem je `incompatible`. Zrušení aktivního přiřazení uchová první čas a důvod, při opakování vrátí stejný stav. Dokončené přiřazení vrátí při pokusu o zrušení `409 deployment_completed`.
+
+### Odblokování pokusu
+
+`GET /api/v1/admin/deployments/{id}` vrací vedle historického výsledku `result_state` také omezení pro aktuální generaci aktivního přiřazení.
+
+| retry_block | Význam | Další krok |
+| --- | --- | --- |
+| null | Bez omezení pokusy nebo neaktivní přiřazení | Ověřte řídicí stav, kompatibilitu a energii |
+| attempt_active | Zařízení má otevřený pokus | Vyčkejte na výsledek nebo timeout |
+| retry_backoff | Dočasná chyba | `next_retry_at` udává nejbližší čas v UTC |
+| attempt_result_unknown | Vypršel limit neaktivity | Ověřte stav zařízení a případný pozdní výsledek |
+| release_blocked | Rollback, trvalá chyba nebo vyčerpaný limit | Odstraňte příčinu, případně vydání nahraďte |
+
+Mimo čekání je `next_retry_at` null. Po ověření stanice lze u čekajícího, blokovaného či neznámého výsledku poslat `POST /api/v1/admin/deployments/{id}/retry` se správcovskou relací, CSRF a tělem `{"reason":"Ověřeno přes USB"}`. Důvod musí obsahovat neprázdný text do 256 znaků. Odpověď 200 obsahuje zvýšenou `retry_generation`. Staré nabídky nelze použít, vyžádejte nový check-in s novým UUID. Historie a lokální blokace stanice zůstávají. Při neaktivním přiřazení, otevřeném pokusu nebo bez omezení vrací server 409.
 
 ### Firmware v administraci
 

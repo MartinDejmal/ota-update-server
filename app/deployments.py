@@ -12,6 +12,7 @@ from app.db.models import AdminCredential, Deployment, Device, Release
 from app.errors import APIError
 from app.firmware.catalog import release_availability
 from app.pagination import decode_cursor, encode_cursor
+from app.policy import Block, expire_attempts, retry_status
 from app.schemas import DeploymentCreate, Reason
 from app.security.audit import record_admin_change
 
@@ -48,6 +49,11 @@ class DeploymentResponse(BaseModel):
     cancelled_at: datetime | None
     confirmed_at: datetime | None
     reason: str | None
+
+
+class DeploymentDetail(DeploymentResponse):
+    retry_block: Block | None
+    next_retry_at: datetime | None
 
 
 class DeploymentList(BaseModel):
@@ -146,12 +152,61 @@ def add_deployment_admin_routes(router: APIRouter) -> None:
                 else None,
             }
 
-    @router.get("/deployments/{deployment_id}", response_model=DeploymentResponse)
+    @router.get("/deployments/{deployment_id}", response_model=DeploymentDetail)
     def deployment_detail(request: Request, deployment_id: UUID4):
-        with request.app.state.database.session() as db:
+        with request.app.state.database.session() as db, db.begin():
+            db.execute(text("BEGIN IMMEDIATE"))
             deployment = db.get(Deployment, str(deployment_id))
             if deployment is None:
                 raise APIError(404, "not_found")
+            settings = request.app.state.settings
+            now = request.app.state.clock()
+            expire_attempts(db, deployment.device_id, settings, now)
+            block, next_at = (
+                retry_status(db, deployment.device_id, deployment, settings, now)
+                if deployment.control_state == "active"
+                else (None, None)
+            )
+            return DeploymentDetail(
+                **deployment_response(deployment).model_dump(),
+                retry_block=block,
+                next_retry_at=next_at,
+            )
+
+    @router.post("/deployments/{deployment_id}/retry", response_model=DeploymentResponse)
+    def retry_deployment(request: Request, deployment_id: UUID4, body: Reason):
+        if not body.reason.strip():
+            raise APIError(422, "reason_required")
+        with request.app.state.database.session() as db, db.begin():
+            db.execute(text("BEGIN IMMEDIATE"))
+            deployment = db.get(Deployment, str(deployment_id))
+            if deployment is None:
+                raise APIError(404, "not_found")
+            if deployment.control_state != "active":
+                raise APIError(409, "deployment_inactive")
+            settings = request.app.state.settings
+            now = request.app.state.clock()
+            expire_attempts(db, deployment.device_id, settings, now)
+            block, _ = retry_status(db, deployment.device_id, deployment, settings, now)
+            if block == "attempt_active":
+                raise APIError(409, "attempt_active")
+            if block is None or deployment.result_state == "confirmed":
+                raise APIError(409, "retry_not_required")
+            credential = db.get(AdminCredential, 1)
+            if credential is None:
+                raise APIError(401, "authentication_required")
+            deployment.retry_generation += 1
+            deployment.generation_started_at = now
+            audit = record_admin_change(
+                db,
+                actor=credential.username,
+                action="deployment.retry",
+                object_type="deployment",
+                object_id=deployment.id,
+                reason=body.reason.strip(),
+                change={"retry_generation": deployment.retry_generation, "previous_block": block},
+            )
+            audit.received_at = now
             return deployment_response(deployment)
 
     @router.post("/deployments/{deployment_id}/cancel", response_model=DeploymentResponse)

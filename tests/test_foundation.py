@@ -30,7 +30,7 @@ def test_http_liveness_and_unfinished_routes(tmp_path: Path):
         assert client.get("/health/ready").status_code == 200
         assert client.post("/api/v1/admin/releases", json={}).status_code in (401, 404)
         assert client.post("/api/v1/check-in", json={}).status_code in (401, 422)
-        assert client.post("/api/v1/attempts", json={}).status_code == 404
+        assert client.post("/api/v1/attempts", json={}).status_code == 422
         with patch.object(app.state.storage, "verify_ready", side_effect=OSError("secret/path")):
             response = client.get("/health/ready")
         assert response.status_code == 503

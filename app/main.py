@@ -6,12 +6,15 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, FastAPI
 
+from app.attempts import add_attempt_routes
 from app.checkin import add_checkin_routes
 from app.config import Settings
 from app.db import Database
 from app.deployments import add_deployment_admin_routes
 from app.devices import add_device_admin_routes
+from app.downloads import add_download_routes
 from app.errors import install_api_contract
+from app.events import add_event_routes
 from app.firmware.catalog import add_catalog_routes
 from app.firmware.upload import add_upload_routes
 from app.health import router as health_router
@@ -66,5 +69,8 @@ def create_app(
     app.include_router(admin_router)
     device_router = APIRouter(prefix="/api/v1")
     add_checkin_routes(device_router)
+    add_attempt_routes(device_router)
+    add_event_routes(device_router)
+    add_download_routes(device_router)
     app.include_router(device_router)
     return app

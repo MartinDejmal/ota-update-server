@@ -3,11 +3,14 @@
 import secrets
 from hashlib import sha256
 
+from fastapi.security import HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Device
 from app.errors import APIError
+
+device_bearer = HTTPBearer(scheme_name="DeviceBearer", auto_error=False)
 
 
 def new_device_token() -> str:
