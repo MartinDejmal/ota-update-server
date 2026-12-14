@@ -16,7 +16,7 @@ SQLAlchemy modely mají Alembic migrace. SQLite zapíná `foreign_keys=ON`, `jou
 | Tabulka | Důležitá pole a vazby |
 | --- | --- |
 | `devices` | `id`, `name`, kompatibilita, `token_digest` UNIQUE nullable, `created_at`, `last_seen_at`, `observed_build`, `observed_artifact_sha256`, `last_confirmed_release_id`, `last_confirmed_at`, `battery_mv`, `rssi`, `min_ota_battery_mv` |
-| `releases` | `id`, kompatibilita, `build`, `version`, `artifact_sha256`, `size`, `storage_key`, `notes`, `state` available/withdrawn, `created_at`, `withdrawn_at` |
+| `releases` | `id`, kompatibilita, `build`, `version`, `artifact_sha256`, `size`, `storage_key`, `notes`, `state` available/withdrawn, `created_at`, `withdrawn_at`, `image_metadata` s výsledkem kontroly obrazu |
 | `deployments` | `id`, `device_id` FK, `release_id` FK, `control_state` active/cancelled/completed, `result_state`, `retry_generation`, `generation_started_at`, `created_at`, `cancelled_at`, `confirmed_at`, `reason` |
 | `check_ins` | `id`, `device_id` FK, `request_id`, `received_at`, firmware/baterie/RSSI snapshot, `decision`, `deployment_id`, `offer_id` nullable; index `(device_id, received_at, id)` |
 | `request_dedup` | `(device_id, request_id)` PK, digest normalizovaného těla, celá JSON odpověď, `created_at`, `expires_at`; neodkazuje na retenčně mazaný check-in |

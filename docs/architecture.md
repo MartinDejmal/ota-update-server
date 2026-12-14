@@ -38,7 +38,7 @@ Důvody rozhodnutí: `no_assignment`, `offered`, `already_running`, `release_una
 
 Upload obsahuje binárku a metadata produktu, hardwarové revize, cílového čipu, build čísla, verze, identifikátoru OTA layoutu a podpisového profilu. Server streamuje do dočasného souboru, omezuje velikost a vypočítá SHA-256 přes přesné poskytované bajty. Zkontroluje dostupnou kapacitu, formát aplikačního obrazu a metadata dosažitelná z image; neověřitelné údaje označí jako deklarované správcem.
 
-Po flush/fsync se soubor atomicky přesune na stejném filesystemu do `firmware/<sha256>.bin`; adresář se synchronizuje tam, kde to OS podporuje. Následuje DB transakce vytvoření vydání `available`. DB nikdy nesmí odkazovat na nedokončený soubor. Pád mezi přesunem a DB commitem zanechá pouze dohledatelný osiřelý soubor.
+Po flush/fsync server soubor atomicky zveřejní na stejném filesystemu pevným odkazem `firmware/<sha256>.bin`. Tím vyloučí přepsání dříve uloženého artefaktu. Na Linuxu synchronizuje také cílový adresář. Následuje DB transakce vytvoření vydání `available` a auditu. Pád mezi zveřejněním a DB commitem může zanechat dohledatelný osiřelý soubor.
 
 Identita binárky a kompatibilita vydání jsou neměnné. Změna obsahu vyžaduje nové vydání/build. Poznámky lze upravit s auditem. Stažení z nabídky (`withdrawn`) zablokuje nové nabídky, starty a downloady; již přenesený firmware nelze vzdáleně odvolat. Historie i pozdní hlášení zůstávají přijímány. MVP nemá fyzické mazání vydání v administraci.
 

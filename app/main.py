@@ -9,7 +9,10 @@ from fastapi import FastAPI
 from app.config import Settings
 from app.db import Database
 from app.errors import install_api_contract
+from app.firmware.catalog import add_catalog_routes
+from app.firmware.upload import add_upload_routes
 from app.health import router as health_router
+from app.security.admin import install_admin, protected_admin_router
 from app.storage import Storage
 
 
@@ -51,7 +54,9 @@ def create_app(
     app.state.clock = clock
     install_api_contract(app)
     app.include_router(health_router)
-    from app.security.admin import install_admin
-
     install_admin(app)
+    admin_router = protected_admin_router()
+    add_upload_routes(admin_router)
+    add_catalog_routes(admin_router)
+    app.include_router(admin_router)
     return app
