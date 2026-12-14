@@ -24,19 +24,31 @@ base = "https://ota.example.cz"
 admin = httpx.Client(base_url=base, timeout=30, follow_redirects=False)
 page = admin.get("/admin/login").raise_for_status()
 csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text)[1]
-login = admin.post("/admin/login", data={
-    "username": input("Správce: "), "password": getpass.getpass(),
-    "csrf_token": csrf,
-})
+login = admin.post(
+    "/admin/login",
+    data={
+        "username": input("Správce: "),
+        "password": getpass.getpass(),
+        "csrf_token": csrf,
+    },
+)
 if login.status_code != 303:
     raise RuntimeError(f"Přihlášení selhalo ({login.status_code})")
 
 headers = {"X-CSRF-Token": admin.cookies["__Host-ota_csrf"]}
 api = "/api/v1/admin"
-compat = dict(product="sharp-sen66", hardware_revision="c3-devkitm1-v1",
-              chip="esp32c3", ota_layout="ab-c3-v1", signing_profile="lab-check-only")
-device = admin.post(f"{api}/devices", headers=headers,
-                    json={"name": "sen66-stul-01", **compat}).raise_for_status().json()
+compat = dict(
+    product="sharp-sen66",
+    hardware_revision="c3-devkitm1-v1",
+    chip="esp32c3",
+    ota_layout="ab-c3-v1",
+    signing_profile="lab-check-only",
+)
+device = (
+    admin.post(f"{api}/devices", headers=headers, json={"name": "sen66-stul-01", **compat})
+    .raise_for_status()
+    .json()
+)
 device_id = device["id"]
 print(device_id)
 ```
@@ -53,6 +65,7 @@ Nahrajte A přes USB po záloze dat. Uložte token a vazbu skutečně spuštěn�
 def detail():
     return admin.get(f"{api}/devices/{device_id}").raise_for_status().json()
 
+
 print(detail())
 ```
 
@@ -65,11 +78,26 @@ from uuid import uuid4
 
 a = Path("A.bin").read_bytes()
 slot = int(input("Kapacita slotu v bajtech: "))
+
+
 def simulate():
-    body = {"request_id": str(uuid4()), "events": [], "ota_slot_size": slot,
-            "firmware": {"build": 101, "sha256": hashlib.sha256(a).hexdigest()}}
-    return httpx.post(base + "/api/v1/check-in", json=body, timeout=5,
-                      headers={"Authorization": "Bearer " + device["token"]}).raise_for_status().json()
+    body = {
+        "request_id": str(uuid4()),
+        "events": [],
+        "ota_slot_size": slot,
+        "firmware": {"build": 101, "sha256": hashlib.sha256(a).hexdigest()},
+    }
+    return (
+        httpx.post(
+            base + "/api/v1/check-in",
+            json=body,
+            timeout=5,
+            headers={"Authorization": "Bearer " + device["token"]},
+        )
+        .raise_for_status()
+        .json()
+    )
+
 
 print(simulate())
 ```
@@ -85,15 +113,30 @@ if not version or len(b) > detail()["ota_slot_size"]:
     raise ValueError("Chybí verze nebo obraz přesahuje slot")
 
 metadata = {**compat, "build": 102, "version": version}
-release = admin.post(f"{api}/releases", headers=headers,
-                     files={"file": ("B.bin", b, "application/octet-stream"),
-                            "metadata": (None, json.dumps(metadata))}).raise_for_status().json()
+release = (
+    admin.post(
+        f"{api}/releases",
+        headers=headers,
+        files={
+            "file": ("B.bin", b, "application/octet-stream"),
+            "metadata": (None, json.dumps(metadata)),
+        },
+    )
+    .raise_for_status()
+    .json()
+)
 if (release["sha256"], release["size"]) != (hashlib.sha256(b).hexdigest(), len(b)):
     raise ValueError("Nesouhlasí uložený artefakt")
 
-deployment = admin.post(f"{api}/deployments", headers=headers, json={
-    "device_id": device_id, "release_id": release["id"]
-}).raise_for_status().json()
+deployment = (
+    admin.post(
+        f"{api}/deployments",
+        headers=headers,
+        json={"device_id": device_id, "release_id": release["id"]},
+    )
+    .raise_for_status()
+    .json()
+)
 print(release["id"], deployment["id"])
 ```
 
@@ -102,8 +145,11 @@ Obě operace vracejí 201. Upload sám nic nenabízí. Počkejte na další kont
 ## 5. Ukončete test
 
 ```python
-cancel = admin.post(f"{api}/deployments/{deployment['id']}/cancel",
-                    headers=headers, json={"reason": "Konec testu nabídky"}).raise_for_status()
+cancel = admin.post(
+    f"{api}/deployments/{deployment['id']}/cancel",
+    headers=headers,
+    json={"reason": "Konec testu nabídky"},
+).raise_for_status()
 ```
 
 Další nový kontakt musí vrátit `ota=null`. U simulátoru ještě odvolejte token pomocí `admin.post(f"{api}/devices/{device_id}/revoke-token", headers=headers).raise_for_status()` (204). U fyzického zařízení při výměně použijte `POST /api/v1/admin/devices/{id}/rotate-token` se stejnou CSRF hlavičkou, nový token uložte přes USB. Starý okamžitě přestává fungovat, historie zůstává.
