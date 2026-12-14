@@ -1,5 +1,7 @@
 # Smlouva integrace ESP32
 
+Pro první nasazení použijte [návod správce](device-onboarding.md) a [zadání pro úpravu existujícího firmware](platformio-client.md). Níže je cílový cyklus bateriové stanice. Trvale připojená zařízení a servisní režim T-Display mají vlastní plánování kontaktů.
+
 ## Předpoklady před prvním OTA
 
 Firmware i bootloader musí podporovat dva aplikační OTA sloty, `otadata`, rollback a aplikační potvrzení nové verze. Konkrétní partition table závisí na flash a velikosti obrazu. Pokud dnešní zařízení toto nemá, nejprve se připraví a nahraje odpovídající sestavení přes kabel. Běžná OTA tohoto projektu nemění bootloader, partition table ani datové oddíly.
