@@ -5,55 +5,41 @@ Výchozí revize po PR #35 je `d7d45be8e4e387d5d0ae5397e54e60cfcca1b3ea`,
 schéma `0005_maintenance`. Pracuj v samostatném projektu `ota-prod`.
 Nesahej na jiné stacky, stávající exporty ani přiřazení aktualizací zařízením.
 
-## 1. Rozhodnutí před nasazením
+## 1. Umístění dat
 
-Požadavek je uchovávat data na vyhrazeném ZFS datasetu na RUBIKu přes NFS.
-**Přímé připojení exportu do /data je pro tuto verzi nepřípustné.**
-[Migrace](../app/db/__init__.py) nastavuje WAL pro `/data/ota.sqlite`.
-[SQLite WAL nepodporuje síťový souborový systém](https://sqlite.org/wal.html#overview).
-Ani jeden worker to nemění. Nepřipojuj zvlášť `/data/firmware` a `/data/tmp`.
-[Publikace](../app/firmware/artifacts.py) používá `os.link` mezi oběma adresáři
-a přes hranici mountů selže. Neměň journal mode ani nevypínej zámky.
+| Umístění | Obsah | Přístup |
+|---|---|---|
+| virtualbin, lokální Docker volume `ota-prod_ota-data` | `/data/ota.sqlite` včetně WAL/SHM, `/data/firmware` a `/data/tmp` | OTA server RW, offline záloha RO |
+| virtualbin, `/srv/ota-backup` | Dočasná kopie, pracovní prostor a izolovaný test obnovy | Jen zálohovací úlohy |
+| RUBIK, vyhrazený ZFS dataset přes NFSv4 | Úplné ověřené archivy a snapshoty | virtualbin při přenosu a obnově |
 
-- **Živá data na RUBIKu** lze zachovat, pokud je virtualbin VM a její hypervizor
-  již podporuje NFS datastore pro virtuální disky. Ověř podporu u správce
-  virtualizace, včetně flush, výhradního přístupu jedné VM a chování při výpadku NAS.
-  Vyhraď na exportu virtuální disk přes hypervizor. Uvnitř VM má Linux vidět
-  blokové zařízení s ext4/XFS. Připoj ho podle UUID na `/srv/ota-live`.
-  NFS klientem pro disk je hypervizor. Nepoužívej ručně vytvořený loop soubor na NFS.
-  Neformátuj existující disk. Před startem Docker služby zajisti dostupnost
-  správného mountu i po restartu. Pro zálohy použij samostatný export mimo disk VM.
-- **Pokud má NFS připojovat přímo virtualbin**, tento release podporuje
-  lokální ext4/XFS pro živá data a celé offline zálohy na RUBIKu.
-  To mění umístění živých dat. Použij jen po odsouhlasení vlastníkem.
-  Při požadavku na živé soubory v NFS exportu zastav produkční nasazení
-  a vrať požadavek na změnu aplikace (oddělení SQLite a společného úložiště
-  stagingu a binárek včetně úprav obnovy a testů nad NFS).
+Použij stávající [compose.yaml](../compose.yaml) bez úprav a bez override.
+Pojmenovaný svazek přežije výměnu kontejneru. Vždy používej projekt
+`ota-prod`, aby Compose připojil stejná data. Nepoužívej `down -v`.
+NFS nepřipojuj do aplikačního kontejneru. Dostupnost RUBIKu nesmí podmiňovat
+start ani běh OTA serveru. [SQLite ve WAL režimu](https://sqlite.org/wal.html#overview)
+zůstane na lokálním souborovém systému. [Publikace firmwaru](../app/firmware/artifacts.py)
+potřebuje pevné odkazy mezi `tmp` a `firmware` na stejném svazku.
 
-Než začneš, zapiš zvolenou variantu, kdo ji schválil, skutečný FQDN, IP proxy,
-IP klienta NFS, název datasetu, cestu exportu, kapacitu, okno odstávky, RPO a RTO.
-Názvy cest níže jsou návrh. Všechny příklady předpokládají Bash na Linuxu.
-Neznámé hodnoty zjisti z inventáře. Bez ověření nespouštěj produkční provoz.
+Z inventáře doplň skutečný FQDN, IP proxy a virtualbin, dataset, cestu exportu,
+kapacitu, okno odstávky, RPO a RTO. Příklady předpokládají Bash na Linuxu.
 
 ## 2. RUBIK a virtualbin
 
-- Na RUBIKu připrav vyhrazený dataset podle místní konvence. Nastav kvótu,
-  rezervu na snapshoty, kompresi podle politiky NAS, `sync=standard` nebo přísnější.
-  Použij NFSv4 přes důvěryhodnou privátní síť. Povol RW pouze příslušnému klientovi,
-  zachovej root squash, zakaž anonymní přístup. Export datastore VM nesdílej
-  s kontejnerem. Zajisti šifrování citlivých dat a druhou kopii mimo RUBIK.
-- Export pro zálohy připoj na hostiteli do `/mnt/rubik/ota-backup`
-  přes persistentní mount (`rw,hard,_netdev,nosuid,nodev,noexec`).
-  Na NAS připrav podadresář `archives` s právy 0700 pro UID/GID 10001.
-  Ověř mapování identit zápisem, čtením a smazáním vlastního testovacího souboru
-  pod stejným UID z kontejneru. Neprováděj rekurzivní chown ani chmod 777.
-- Ověř `findmnt -T /srv/ota-live`, UUID, typ FS a místo. Teprve na správném
-  disku vytvoř prázdné adresáře `/srv/ota-live/data` a `/srv/ota-live/scratch`
-  s vlastníkem 10001:10001 a režimem 0700. Scratch musí pojmout celou kopii.
-  Adresář data nesmí existovat pod odpojeným mountem. Při chybě mountu
-  nesmí dojít k založení druhé databáze. Pro samostatný disk řiď start stacku
-  přes systemd s RequiresMountsFor a kontrolou UUID, bez automatického restartu
-  kontejneru mimo tuto kontrolu. Nerestartuj Docker ostatním službám.
+- Na virtualbin ověř lokální úložiště Dockeru, volné místo a dostupnost
+  `rsync`, `findmnt` a `setpriv`. Na lokálním disku připrav
+  `/srv/ota-backup` a jeho podadresáře `scratch` a `outgoing` s vlastníkem
+  10001:10001 a režimem 0700. Počítej s místem na archiv, ověřovací kopii
+  i obnovu vedle živých dat. Příkazy zálohy spouštěj jako root na hostiteli.
+- Na RUBIKu vyhraď ZFS dataset pro zálohy OTA. Nastav kvótu, rezervu
+  na snapshoty, kompresi podle politiky NAS a `sync=standard` nebo přísnější.
+  Povol NFSv4 RW jen z virtualbin přes privátní síť, zachovej root squash.
+  Připrav v exportu adresář `archives` s právy 0700 pro UID/GID 10001.
+  Zajisti šifrování citlivých dat a druhou kopii mimo RUBIK.
+- Na virtualbin připrav prázdný mountpoint `/mnt/rubik/ota-backup` vlastněný
+  rootem. V konfiguraci mountu použij skutečnou cestu exportu a volby
+  `rw,hard,_netdev,noauto,nofail,nosuid,nodev,noexec`. Připojení a odpojení
+  řídí zálohovací úloha. Pod nepřipojeným mountpointem nezakládej `archives`.
 
 ## 3. Sestavení a první start
 
@@ -72,21 +58,8 @@ OTA_PORT=8000
 DISPLAY_TIMEZONE=Europe/Prague
 ```
 
-Důvěřuj pouze ověřené adrese proxy viděné kontejnerem. Do
-`/etc/ota/compose.production.yaml` ulož následující override. Compose slučuje
-volumes podle cílové cesty. Ověř výsledný jediný mount na /data.
-
-```yaml
-services:
-  ota-server:
-    restart: "no"
-    volumes:
-      - type: bind
-        source: /srv/ota-live/data
-        target: /data
-        bind:
-          create_host_path: false
-```
+Důvěřuj pouze ověřené adrese proxy viděné kontejnerem. Ověř, že
+`dc config` uvádí lokální pojmenovaný svazek na `/data` a port jen na localhostu.
 
 ```bash
 set -euo pipefail
@@ -94,7 +67,7 @@ cd /opt/ota-server
 test "$(git rev-parse HEAD)" = d7d45be8e4e387d5d0ae5397e54e60cfcca1b3ea
 test -z "$(git status --porcelain)"
 dc() { docker compose -p ota-prod --env-file /etc/ota/production.env \
-  -f compose.yaml -f /etc/ota/compose.production.yaml "$@"; }
+  -f compose.yaml "$@"; }
 dc config
 dc build ota-server
 dc run --rm --no-deps --entrypoint python ota-server -c 'import sqlite3; print(sqlite3.sqlite_version)'
@@ -119,9 +92,8 @@ dc exec -T ota-server ota-server maintenance audit
 ```
 
 Heslo vlož interaktivně, ulož do správce tajemství. Do ticketu nepatří hesla,
-cookies ani tokeny. Pro následný provoz nastav dohled systemd nad životním cyklem
-služby včetně restartu po pádu a ověř řízený reboot v dohodnutém okně.
-Samotné `dc up -d` nezajišťuje dohled.
+cookies ani tokeny. Compose používá `restart: unless-stopped`. Ověř při řízeném
+restartu, že služba naběhne i bez připojeného NFS a zachová historii i binárky.
 
 ## 4. HTTPS a přejímka
 
@@ -145,54 +117,95 @@ Samotné `dc up -d` nezajišťuje dohled.
 
 ## 5. Záloha na RUBIK a zkouška obnovy
 
-Naplánuj denní okno s krátkou odstávkou podle změřené doby kopírování.
-Údržbu, zálohu a upgrade serializuj společným zámkem. Před odstávkou ověř
-přesný NFS zdroj, dostupnost zápisu, volnou kapacitu a scratch. Při výpadku
-záložního exportu nezastavuj zdravou aplikaci, vyvolej alarm.
-Příklad navazuje na shell s funkcí dc. Nastav `EXPECTED_NFS` na přesný údaj
-SOURCE z ověřené konfigurace NAS. Přepni systemd dohled do režimu údržby,
-pozastav timery a vyčkej dokončení ostatních zápisů.
+Naplánuj denní zálohu. Údržbu, zálohu, obnovu a upgrade serializuj společným
+zámkem. Vyčkej dokončení ostatních zápisů. Před odstávkou ověř lokální kapacitu.
+Zastav aplikaci jen na vytvoření a kontrolu lokální kopie. NFS připoj až po
+opětovném spuštění služby. Příklady navazují na shell s funkcí `dc` a `set -euo pipefail`.
+
+### Lokální archiv
 
 ```bash
-backup=/mnt/rubik/ota-backup
-test "$(findmnt -rn -M "$backup" -o SOURCE)" = "${EXPECTED_NFS:?}"
-findmnt -rn -M "$backup" -o FSTYPE | grep -Ex 'nfs4?'
-test -d "$backup/archives"
+localdir=/srv/ota-backup
 id=$(date -u +%Y%m%dT%H%M%SZ)
-image=$(docker inspect -f '{{.Image}}' "$(dc ps -q ota-server)")
+cid=$(dc ps -q ota-server)
+image=$(docker inspect -f '{{.Image}}' "$cid")
+volume=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$cid")
+test "$volume" = ota-prod_ota-data
+docker volume inspect "$volume"
 job() { docker run --rm --network none --read-only --cap-drop ALL \
   --user 10001:10001 -e PUBLIC_BASE_URL=https://recovery.invalid \
   -e DATA_DIR=/data -e TMPDIR=/scratch \
-  --mount type=bind,src=/srv/ota-live/scratch,dst=/scratch "$@"; }
-job --mount "type=bind,src=$backup/archives,dst=/archives" \
-  --entrypoint python "$image" -c 'import tempfile; f=tempfile.NamedTemporaryFile(dir="/archives"); f.write(b"ok"); f.seek(0); assert f.read()==b"ok"; f.close()'
+  --mount "type=bind,src=$localdir/scratch,dst=/scratch" "$@"; }
+```
+
+Ověř lokální driver bez síťových voleb a lokální FS pod Mountpoint.
+Uchovej image odpovídající záloze pro obnovu. Parametr `--offline` sám zápisy nezastaví.
+
+```bash
 dc stop ota-server
-test -z "$(dc ps --status running -q ota-server)"
-job --mount type=bind,src=/srv/ota-live/data,dst=/data,readonly \
-  --mount "type=bind,src=$backup/archives,dst=/archives" "$image" \
+test "$(docker inspect -f '{{.State.Status}}' "$cid")" = exited
+job --mount "type=volume,src=$volume,dst=/data,readonly" \
+  --mount "type=bind,src=$localdir/outgoing,dst=/archives" "$image" \
   offline-backup "/archives/$id" --server-version "$image" --offline
 dc up -d --wait ota-server
 ```
 
-Po úspěchu obnov dohled a timery. Při chybě během odstávky ihned upozorni
-obsluhu, nepoužívej neúplný archiv a před restartem zkontroluj zdroj.
-Na RUBIKu po úspěchu vytvoř ZFS snapshot a replikuj mimo NAS. Snapshot
-živého VM disku sám o sobě nenahrazuje ověřený archiv. Retenci nastav podle
-dohodnutého RPO, denní interval znamená možnou ztrátu až 24 hodin při úspěšných bězích.
-Denně mimo zálohu plánuj `dc exec -T ota-server ota-server maintenance run --audit`
-s definicí dc ve skriptu. Jakýkoli nenulový kód hlásit, zejména 2 při nálezu auditu.
+Při chybě během odstávky ihned upozorni obsluhu, zkontroluj zdroj před
+restartem a nepoužívej neúplný archiv. Po startu ověř readiness.
 
-Před předáním a pravidelně poté obnov kopii do nového prázdného adresáře na
-lokálním FS. Použij stejné image ID, funkci job, backup a id jako výše.
-Scratch nesdílej se souběžnou úlohou. Následující příkazy vyžadují práva k chown.
+### Přenos na RUBIK
+
+Nastav `EXPECTED_NFS` na přesný údaj SOURCE podle ověřené konfigurace NAS.
+Připojuj výhradně vyhrazený mountpoint. Ověř celý přenos porovnáním obsahu
+před zveřejněním archivu. Při chybě vyvolej alarm, ponech lokální kopii
+a opakuj pouze přenos se stejným ID. OTA server zůstává spuštěný.
 
 ```bash
-target=$(mktemp -d /srv/ota-live/drill.XXXXXXXX)
-chown 10001:10001 "$target"
-job --mount "type=bind,src=$target,dst=/data" \
-  --mount "type=bind,src=$backup/archives,dst=/archives,readonly" "$image" \
-  offline-restore "/archives/$id" --offline
-job --mount "type=bind,src=$target,dst=/data,readonly" "$image" recovery-verify
+backup=/mnt/rubik/ota-backup
+as_ota() { setpriv --reuid=10001 --regid=10001 --clear-groups "$@"; }
+mount_backup() {
+  mount "$backup"
+  trap 'umount "$backup"' EXIT
+  test "$(findmnt -rn -M "$backup" -o SOURCE)" = "${EXPECTED_NFS:?}"
+  findmnt -rn -M "$backup" -o FSTYPE | grep -Ex 'nfs4?'
+  as_ota test -d "$backup/archives"
+}
+(
+  mount_backup
+  src="$localdir/outgoing/$id"
+  dest="$backup/archives"
+  as_ota test -s "$src/manifest.json"
+  as_ota test ! -e "$dest/$id"
+  as_ota rsync -rt --checksum "$src/" "$dest/.$id.partial/"
+  as_ota diff -qr "$src" "$dest/.$id.partial"
+  as_ota mv -T "$dest/.$id.partial" "$dest/$id"
+)
+```
+
+Po úspěchu vytvoř na RUBIKu snapshot a replikuj mimo NAS. Nastav retenci
+archivů i snapshotů. Lokální archiv uvolni až po ověření kopie na RUBIKu.
+Hlídej frontu neodeslaných kopií a volné místo. Při úspěšných denních bězích
+počítej se ztrátou až 24 hodin změn. Mimo zálohu denně spouštěj
+`dc exec -T ota-server ota-server maintenance run --audit` s definicí dc ve skriptu.
+Jakýkoli nenulový kód hlásit, zejména 2 při nálezu auditu.
+
+### Obnova do samostatného lokálního volume
+
+Před předáním a pravidelně poté proveď zkoušku z RUBIKu. Použij funkce výše,
+ID dokončeného archivu a odpovídající image. Nový volume musí být prázdný.
+Do produkčního volume nikdy neobnovuj přes existující data.
+
+```bash
+target="ota-restore-$id-$(date -u +%s)"
+if docker volume inspect "$target" >/dev/null 2>&1; then exit 1; fi
+docker volume create "$target"
+(
+  mount_backup
+  job --mount "type=volume,src=$target,dst=/data" \
+    --mount "type=bind,src=$backup/archives,dst=/archives,readonly" "$image" \
+    offline-restore "/archives/$id" --offline
+)
+job --mount "type=volume,src=$target,dst=/data,readonly" "$image" recovery-verify
 ```
 
 Zkontroluj integritu, FK, počet stanic, historii, SHA-256 verzí, zneplatnění
@@ -204,8 +217,11 @@ tokeny a aktivní nasazení podle [postupu obnovy](recovery.md).
 
 Při selhání zablokuj provoz na proxy, zastav zápisy, uchovej vadný stav a logy.
 U nové instalace ponech službu vypnutou. Při upgradu nasaď původní image
-s ověřenou obnovou odpovídajícího schématu v jiném adresáři, uprav zdroj bind
-mountu a zopakuj přejímku. Neprováděj downgrade schématu ani `down -v`.
+s ověřenou obnovou odpovídajícího schématu v novém lokálním volume.
+Při přepnutí v provozním Compose override nastav `volumes.ota-data.external`
+na `true` a `volumes.ota-data.name` na jméno obnoveného volume. Ověř `dc config`,
+zahrň override do všech dalších volání dc, aktualizuj očekávaný název volume
+v zálohovací úloze a zopakuj přejímku. Neprováděj downgrade schématu ani `down -v`.
 
 Vrať vlastníkovi výsledek **nasazeno / blokováno**, SHA a image ID,
 URL, topologii disku a NFS, identifikátor zálohy a snapshotu, výsledky
