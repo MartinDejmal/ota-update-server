@@ -66,6 +66,7 @@ def test_admin_workflow(browser_page):
     fill(page, {"username": "admin", "password": "browser-test-only"})
     page.locator("form button").click()
     page.wait_for_url(base + "/admin")
+    expect(page.locator('[data-counter="offline"]')).to_have_text("0")
     profile = {
         "product": "meteo",
         "hardware_revision": "v1",

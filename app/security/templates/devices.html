@@ -2,6 +2,14 @@
 {% block title %}Stanice{% endblock %}
 {% block content %}
 <div class="page-head"><h1>Stanice</h1><a href="#registration">Registrovat stanici</a></div>
+<section id="overview" class="card" aria-label="Provozní přehled">
+  <dl class="counters">
+    {% for key,title in [('offline','Bez kontaktu přes 60 min'),('unknown','Neznámý výsledek'),('failed','Neúspěšné pokusy'),('rolled_back','Návraty firmware'),('unavailable','Nedostupná vydání')] %}
+    <div><dt>{{ title }}</dt><dd data-counter="{{ key }}">—</dd></div>
+    {% endfor %}
+  </dl>
+  <div class="muted" id="overview-note">Počty pokusů zahrnují celou historii. Výpadek kontaktu sám o sobě neznamená neúspěšnou instalaci.</div>
+</section>
 <section class="card stack" aria-labelledby="devices-title">
   <h2 id="devices-title">Přehled stanic</h2>
   <form id="device-filters" class="filters">

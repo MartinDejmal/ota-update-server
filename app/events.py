@@ -180,6 +180,8 @@ def add_event_routes(router: APIRouter) -> None:
             db.execute(text("BEGIN IMMEDIATE"))
             now = request.app.state.clock()
             device = authenticate_device(authorization, db)
+            request.state.device_id = device.id
+            request.state.attempt_ids = [str(event.attempt_id) for event in body.events]
             expire_attempts(db, device.id, request.app.state.settings, now)
             accepted = accept_events(db, device, body.events, now)
         return {"accepted_event_ids": accepted}

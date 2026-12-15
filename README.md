@@ -30,7 +30,50 @@ Pro původní databázi prototypu není připravený automatický konvertor. Zas
 
 Po přihlášení na `/admin/login` otevřete **Stanice**, **Firmware** nebo **Nasazení**. [Průvodce prvním přiřazením](docs/device-onboarding.md) popisuje registraci, jednorázový token a ověření nabídky. Detail stanice zobrazuje kontakty, přenosy a výsledky v časovém pásmu `DISPLAY_TIMEZONE`. Správa vyžaduje JavaScript.
 
-Při přechodu z etapy 4 zálohujte data a před spuštěním nové verze proveďte `docker compose run --rm ota-server db upgrade`. Migrace `0004_history_indexes` přidává indexy historie. Na existující instalaci správce znovu nezakládejte.
+## HTTPS a provoz
+
+Pro **externí proxy** ponechte základní Compose s portem na `127.0.0.1`.
+Na hostiteli lze použít [Caddyfile](deploy/Caddyfile) s proměnnými
+`OTA_DOMAIN=ota.example.cz` a `OTA_UPSTREAM=127.0.0.1:8000` v prostředí služby Caddy.
+Do `TRUSTED_PROXY_IPS` nastavte jen ověřenou zdrojovou adresu proxy, jak ji vidí kontejner
+(při překladu adres obvykle brána Docker sítě). Bez ní používá aplikace pro limity IP přímého klienta.
+Nevystavujte backend na veřejném rozhraní.
+
+Pro **Caddy v Dockeru** spusťte následující variantu od začátku instalace.
+Nasměrujte DNS A a případně AAAA na hostitele, povolte příchozí TCP 80 a 443
+a odchozí přístup Caddy k certifikační autoritě. Použijte Compose s podporou `!reset`.
+Soubor [compose.caddy.yaml](compose.caddy.yaml) odebere publikování portu backendu.
+Ve vnitřní síti je důvěryhodná jen IP Caddy.
+
+```bash
+export OTA_DOMAIN=ota.example.cz
+export PUBLIC_BASE_URL="https://$OTA_DOMAIN"
+export COMPOSE_FILE=compose.yaml:compose.caddy.yaml
+docker compose config --quiet
+docker compose build ota-server
+docker compose run --rm ota-server db upgrade
+docker compose run --rm -it ota-server admin create
+docker compose up -d --wait
+curl --fail "$PUBLIC_BASE_URL/health/ready"
+```
+
+Příklad je pro POSIX shell. Zachovejte stejné prostředí při dalších příkazech.
+Po vystavení certifikátu musí kontrola vrátit 200 bez vypnutí ověření TLS.
+Ověřte přihlášení na `/admin/login`, první [kontakt stanice](docs/device-onboarding.md)
+a přes `docker compose ps` ověřte, že port 8000 není publikovaný.
+Pokud se rozsah sítě překrývá s jinou sítí, změňte společně
+`OTA_BACKEND_SUBNET`, `OTA_CADDY_IP` a `OTA_SERVER_IP` na volný rozsah a dvě různé adresy v něm.
+
+Před upgradem zastavte aplikaci i údržbu a zálohujte celé původní volume.
+Při přechodu z etapy 5 nejprve uchovejte kopii původního volume i image pro návrat.
+Původní image ještě nemá CLI zálohy etapy 6. Na pracovní kopii spusťte novým image
+`docker compose run --rm ota-server db upgrade` a následně
+`docker compose run --rm ota-server maintenance audit`.
+Migrace `0005_maintenance` přidává zámek údržby, stav integrity vydání a indexy.
+Existujícího správce znovu nezakládejte.
+
+- [Provoz a limity](docs/operations.md) · [Retence a audit](docs/maintenance.md)
+- [Offline záloha a obnova](docs/recovery.md) · [Protokol zkoušky](docs/stage6-validation.md)
 
 ## Lokální vývoj a kontroly
 
@@ -44,6 +87,7 @@ uv run mypy app
 uv run playwright install chromium
 uv run pytest
 bash tests/smoke-compose.sh
+bash tests/smoke-operations.sh
 ```
 
 Prohlížečový test spouští dočasný server na loopbacku. S nainstalovaným Chrome můžete místo instalace Chromia nastavit `OTA_BROWSER_CHANNEL=chrome`. Bez dostupného prohlížeče se tento test lokálně přeskočí, v CI je povinný.

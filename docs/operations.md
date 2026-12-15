@@ -48,7 +48,7 @@ volumes:
 
 Tento příklad používá proxy běžící na hostiteli, která forwarduje na localhost:8000. Proxy v kontejneru se místo toho spojí přes privátní Docker síť na `ota-server:8000`; `ports` backendu se vynechá. HTTP bez TLS je přípustné jen uvnitř tohoto spojení, nikoli pro ESP32 přes internet.
 
-Dockerfile připraví prázdný `/data` s UID/GID 10001 a deklarovanými podadresáři. Při prvním vytvoření named volume se ověří práva; existující/bind volume musí správce připravit před startem. Proces práva neopravuje jako root. `/data/tmp` leží na stejném filesystemu jako `firmware`, aby publikování uploadu používalo atomický rename.
+Dockerfile připraví prázdný `/data` s UID/GID 10001 a deklarovanými podadresáři. Při prvním vytvoření named volume se ověří práva; existující/bind volume musí správce připravit před startem. Proces práva neopravuje jako root. `/data/tmp` leží na stejném filesystemu jako `firmware`, aby publikování uploadu používalo atomické vytvoření pevného odkazu.
 
 ## Konfigurace
 
@@ -66,6 +66,10 @@ Dockerfile připraví prázdný `/data` s UID/GID 10001 a deklarovanými podadre
 | `TRUSTED_PROXY_IPS` | Prázdné; explicitní IP/CIDR proxy, ne `*` |
 | `MAX_CONCURRENT_DOWNLOADS` | 4; po překročení 429 + Retry-After |
 | `MAX_CONCURRENT_UPLOADS` | 1 |
+| `REQUEST_RATE_LIMIT` | 600 požadavků z jedné IP za okno |
+| `CHECKIN_RATE_LIMIT` | 120 kontaktů z jedné IP za okno |
+| `REQUEST_RATE_WINDOW_SECONDS` | 60 sekund od prvního požadavku dané IP v kategorii |
+| `MAX_RATE_LIMIT_CLIENTS` | 10 000 IP na kategorii |
 
 Nastavení musí být validované při startu; chybné hodnoty znamenají ukončení procesu. Device tokeny a heslo správce se nedávají do image ani repozitáře. Ukládají se do DB jen v hashované podobě. Pro bootstrap správce slouží interaktivní `ota-server admin create`; reset session a hesla má vlastní CLI s auditem. Session cookie je náhodný neprůhledný token, jehož digest je uložen v DB.
 
@@ -94,9 +98,59 @@ Od etapy 4 lze přes `docker compose run --rm ota-server expire-attempts` uzavř
 
 Compose předává `ATTEMPT_IDLE_TIMEOUT_SECONDS` (1800), `RETRY_BACKOFF_SECONDS` (21600), `MAX_ATTEMPTS_PER_GENERATION` (3) a `MAX_CONCURRENT_DOWNLOADS` (4). Backoff se počítá od přijetí přechodné chyby. Počet nabídek ani opakovaných přenosů limit startů nečerpá. Postup odblokování popisuje [správcovské API](api.md#odblokování-pokusu).
 
-V plánované etapě retenční údržby bude možné přes hostitelský scheduler spustit `ota-server maintenance run` v kontejneru. Úloha musí mít DB lease proti souběhu; maže retenční data po dávkách, uzavírá neaktivní pokusy a uklízí staré dočasné soubory. Nepřepíná přiřazení na úspěch. Osiřelé finální soubory pouze vypíše ke kontrole, nemaže automaticky.
+Podrobné postupy popisují [údržba](maintenance.md), [obnova](recovery.md)
+a [zkouška v Dockeru](stage6-validation.md).
 
-Strukturované JSON logy: čas, trace ID, normalizovaná route, stav, latence a po autentizaci device/attempt ID. Bez Authorization, cookies, tokenů a celých těl. UI ukáže počet zařízení bez kontaktu, neznámé výsledky, chyby storage a neúspěšné aktualizace. „Offline“ je odvozený indikátor po 60 minutách bez kontaktu, není důkaz chyby zařízení ani OTA.
+### Proxy a limity
+
+Použijte [příklad nasazení](../README.md#https-a-provoz). Caddy předává Host
+a standardní X-Forwarded-For, X-Forwarded-Host a X-Forwarded-Proto.
+Vstupní Forwarded se zahodí. Caddyfile vypíná přesměrování HTTP,
+nepoužívá encode a odstraňuje Accept-Encoding před cestou k backendu.
+Pro externí proxy nastavte stejné chování, bez cache a úprav firmware.
+Přímé klienty nepřidávejte do důvěryhodných sítí.
+
+Jediný worker vede oddělená časová okna pro check-in, zdravotní kontroly
+a ostatní provoz. Kontroly zdraví mají vlastní čítač s limitem REQUEST_RATE_LIMIT.
+Při naplnění tabulky čeká nová IP na nejbližší expiraci. Čítače se po restartu
+vynulují. Za společným NAT počítejte se součtem provozu stanic.
+Při překročení limitu klient obdrží 429 a Retry-After v sekundách.
+Přenosy a uploady mají navíc vlastní limity souběhu. Přerušený přenos
+uvolní kapacitu, záznam přenosu sám nemění výsledek instalace.
+
+### Logy a přehled
+
+Aplikace zapisuje na stdout JSON s časem UTC, trace ID, metodou,
+šablonou cesty, stavem a latencí v ms. Dostupná ověřená ID se přidávají
+samostatně. Před směrováním nebo při neznámé cestě se použije
+`<unmatched>`. Klient dostává `X-Trace-ID`. Nezapisují se těla, query, cookies
+ani Authorization. Uvicorn nemá samostatný přístupový log.
+Příklad Caddy vypíná přístupové i provozní výpisy s nezpracovanými požadavky.
+Při potížích ověřte konfiguraci pomocí `docker compose exec caddy caddy validate --config /etc/caddy/Caddyfile`
+a sledujte HTTPS readiness zvenčí. Nezapínejte ladicí výpisy s reálnými tokeny.
+
+Compose rotuje nejvýše tři soubory po 10 MB pro každou službu. Jde o limit
+objemu. Pro časovou retenci 14 dní předejte JSON do spravovaného úložiště
+s expirací 14 dní a zajistěte i úklid místní kopie. Na vyhrazeném Linux hostu
+se systemd lze pro obě služby v Compose nahradit celou sekci logging nastavením
+`logging: {driver: journald}` a v `/etc/systemd/journald.conf.d/ota.conf` nastavit
+následující hodnoty. Tato změna platí pro celý systémový žurnál.
+
+```ini
+[Journal]
+MaxRetentionSec=14day
+MaxFileSec=1day
+SystemMaxUse=300M
+```
+
+Po aplikaci nastavení žurnálu a znovuvytvoření kontejnerů ověřte skutečný
+ovladač a rotaci na hostiteli. Přístup k logům omezte na provozní tým.
+
+Přehled stanic zobrazuje počty ze správcovského `GET /api/v1/admin/overview`.
+Offline znamená více než 60 minut od posledního kontaktu. Stanice bez prvního
+kontaktu se do počtu nezahrnují. Počty stavů unknown, failed a rolled_back
+zahrnují celou historii pokusů. Nedostupná vydání zahrnují soubory s chybou
+posledního auditu a bez aktuálního přístupu, záměrně stažená vydání se vynechávají.
 
 Při plném disku, DB lock timeoutu či nedostupném artefaktu server nevrací úspěch bez uloženého stavu. Vrací 503, loguje důvod a chrání stávající binárky. Nedostupnost jednoho souboru blokuje pouze jeho vydání. Readiness nekontroluje hashe všech souborů při každém volání; to dělá explicitní integrity audit.
 

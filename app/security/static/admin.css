@@ -80,3 +80,7 @@ summary{cursor:pointer;color:var(--teal);font-size:14px;font-weight:600}
   td,th{padding:12px;min-width:118px}
   #history td:last-child{min-width:195px}
 }
+
+.counters{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:16px}
+.counters dt{margin:0}
+.counters dd{font-size:26px;font-weight:650;font-variant-numeric:tabular-nums}

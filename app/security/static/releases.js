@@ -2,7 +2,7 @@
   'use strict';
   const page = document.querySelector('#releases-page');
   const releaseId = page.dataset.releaseId;
-  const availability = {available: 'Dostupné', withdrawn: 'Stažené z nabídky', missing: 'Soubor chybí', invalid: 'Neplatný soubor', unreadable: 'Soubor nelze číst'};
+  const availability = {available: 'Dostupné', withdrawn: 'Stažené z nabídky', missing: 'Soubor chybí', size_mismatch: 'Nesouhlasí velikost', sha256_mismatch: 'Nesouhlasí SHA-256', unsafe_path: 'Neplatná cesta', invalid: 'Neplatný soubor', unreadable: 'Soubor nelze číst'};
   let nextCursor = null;
   let releases = [];
   const badge = r => `<span class="badge ${r.available ? 'good' : 'bad'}">${esc(availability[r.availability] || r.availability)}</span>`;
@@ -31,6 +31,8 @@
       ['Revize hardwaru', r.hardware_revision], ['Čip', r.chip], ['Rozložení OTA', r.ota_layout],
       ['Profil podpisu', r.signing_profile], ['Vytvořeno', localTime(r.created_at)],
     ];
+    fields.push(['Poslední audit', localTime(r.integrity_checked_at)],
+      ['Integrita', availability[r.integrity_status] || (r.integrity_status === 'ok' ? 'Ověřeno' : 'Neověřeno')]);
     if (r.withdrawn_at) fields.push(['Staženo z nabídky', localTime(r.withdrawn_at)]);
     const meta = r.image_metadata;
     const labels = {chip:'čip',version:'verze',product:'produkt',hardware_revision:'revize hardwaru',ota_layout:'rozložení OTA',signing_profile:'profil podpisu',build:'build'};

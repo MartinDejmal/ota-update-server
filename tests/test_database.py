@@ -75,7 +75,7 @@ def test_upgrade_restart_and_pragmas(database):
         assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
         assert connection.exec_driver_sql("PRAGMA synchronous").scalar() == 2
         assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar() == 5000
-        assert len(inspect(connection).get_table_names()) == 14
+        assert len(inspect(connection).get_table_names()) == 15
 
 
 def test_distinct_sessions_enforce_single_active_and_open(database):
