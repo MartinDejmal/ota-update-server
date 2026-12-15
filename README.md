@@ -8,6 +8,8 @@ Server má databázové migrace, přihlášení správce, audit a Docker provoz.
 
 ## Spuštění v Dockeru
 
+Pro nasazení na virtualbin s NASem RUBIK použijte [pokyny pro Soptíka](docs/virtualbin-rubik.md). SQLite v režimu WAL vyžaduje lokální souborový systém.
+
 Nastavte `PUBLIC_BASE_URL` na veřejnou HTTPS adresu instalace a spusťte migraci před serverem.
 
 ```bash
