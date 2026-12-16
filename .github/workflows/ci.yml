@@ -19,5 +19,10 @@ jobs:
       - run: uv run playwright install --with-deps chromium
       - run: uv run pytest
       - run: docker compose config --quiet
+      # Keep the pinned digests. Shared runners can exhaust Docker Hub's anonymous quota.
+      - name: Use the public ECR mirror for Docker smoke tests
+        run: |
+          sed -i 's|^FROM python:|FROM public.ecr.aws/docker/library/python:|' Dockerfile
+          sed -i 's|image: caddy:|image: public.ecr.aws/docker/library/caddy:|' compose.caddy.yaml
       - run: bash tests/smoke-compose.sh
       - run: bash tests/smoke-operations.sh
