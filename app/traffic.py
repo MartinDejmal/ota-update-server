@@ -81,7 +81,7 @@ class TrafficMiddleware:
             if path in {"/health/live", "/health/ready"}
             else "general"
         )
-        if self.limiter.settings.mcp_mode == "read" and path in MCP_PATHS:
+        if self.limiter.settings.mcp_mode != "off" and path in MCP_PATHS:
             category = "mcp"
         host = (scope.get("client") or ("unknown", 0))[0]
 

@@ -268,3 +268,111 @@ def test_two_runs_do_not_process_same_batches(station, monkeypatch):
         finally:
             proceed.set()
         assert first.result(timeout=10)["deleted_check_ins"] == 0
+
+
+def test_mcp_retention_is_bounded_and_preserves_dedup_and_audit(station, monkeypatch):
+    from uuid import uuid4
+
+    from app.db.models import MCPChange
+    from app.maintenance import BATCH_SIZE, invalidate_pending
+
+    client, database, clock, _, _ = station
+    now = clock[0]
+    monkeypatch.setattr("app.maintenance.utc_now", lambda: now)
+    identifiers = []
+    with database.session() as db, db.begin():
+        for index in range(BATCH_SIZE + 1):
+            change = MCPChange(
+                principal_key="a" * 64,
+                client_key="client",
+                subject="subject",
+                product="test",
+                request_id=str(uuid4()),
+                action="device.create",
+                required_scopes=[],
+                payload_json={"name": "private"},
+                reason="private",
+                result_json={"id": "result"},
+                request_hash="b" * 64,
+                precondition_hash="c" * 64,
+                trace_id=str(index),
+                created_at=now - timedelta(days=40),
+                expires_at=now - timedelta(days=40),
+                status="applied",
+                decided_at=now - timedelta(days=31),
+            )
+            db.add(change)
+            db.flush()
+            identifiers.append(change.id)
+        pending = MCPChange(
+            principal_key="a" * 64,
+            client_key="client",
+            subject="subject",
+            product="test",
+            request_id=str(uuid4()),
+            action="device.create",
+            required_scopes=[],
+            payload_json={"name": "pending"},
+            request_hash="b" * 64,
+            precondition_hash="c" * 64,
+            trace_id="pending",
+            expires_at=now,
+        )
+        db.add(pending)
+        db.flush()
+        pending_id = pending.id
+    report = run_maintenance(client.app.state.settings)
+    assert report["expired_mcp_changes"] == 1
+    assert report["redacted_mcp_changes"] == BATCH_SIZE + 1
+    with database.session() as db:
+        for identifier in identifiers:
+            change = db.get(MCPChange, identifier)
+            assert (
+                change.payload_json is None and change.result_json is None and change.reason is None
+            )
+            assert change.product == "test" and change.request_hash == "b" * 64
+        assert db.get(MCPChange, pending_id).status == "expired"
+        assert db.get(MCPChange, pending_id).payload_json == {"name": "pending"}
+        assert db.scalar(select(AdminAudit).where(AdminAudit.object_id == pending_id)) is not None
+    assert run_maintenance(client.app.state.settings)["redacted_mcp_changes"] == 0
+    assert invalidate_pending(database, now) == 0
+    with database.session() as db, db.begin():
+        db.add(
+            MCPChange(
+                principal_key="d" * 64,
+                client_key="client",
+                subject="subject",
+                product="test",
+                request_id=str(uuid4()),
+                action="device.create",
+                required_scopes=[],
+                request_hash="b" * 64,
+                precondition_hash="c" * 64,
+                trace_id="disabled",
+                expires_at=now + timedelta(minutes=10),
+            )
+        )
+    assert invalidate_pending(database, now) == 1
+    assert invalidate_pending(database, now) == 0
+    with database.session() as db:
+        disabled = db.scalar(select(MCPChange).where(MCPChange.trace_id == "disabled"))
+        assert disabled.status == "failed" and disabled.error_code == "mcp_disabled"
+
+
+def test_invalidating_empty_pending_store_never_writes(station):
+    from sqlalchemy import event
+
+    from app.maintenance import invalidate_pending
+
+    _, database, clock, _, _ = station
+    statements = []
+
+    def collect(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement.strip().upper())
+
+    event.listen(database.engine, "before_cursor_execute", collect)
+    try:
+        assert invalidate_pending(database, clock[0]) == 0
+    finally:
+        event.remove(database.engine, "before_cursor_execute", collect)
+    assert statements and all(statement.startswith("SELECT") for statement in statements)

@@ -5,6 +5,7 @@ import json
 import math
 import ssl
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -15,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from app.config import Settings
 from app.errors import APIError
-from app.mcp_server.context import READ_SCOPES, Principal
+from app.mcp_server.context import PROPOSE_SCOPES, READ_SCOPES, Principal
 
 JWKS_MAX_BYTES = 262144
 JWKS_TTL = 300
@@ -85,11 +86,38 @@ class Auth:
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    @property
+    def scopes(self) -> frozenset[str]:
+        return PROPOSE_SCOPES if self.settings.mcp_mode == "propose" else READ_SCOPES
+
+    def policy_identity(
+        self,
+        subject: str,
+        client_id: str,
+        scopes: frozenset[str],
+        expires_at: datetime | None = None,
+        *,
+        refresh: bool = False,
+    ) -> Principal | None:
+        source = _read_policy(self.settings.mcp_policy_file) if refresh else self.policy
+        policy = source.clients.get(client_id)
+        if policy is None or subject not in policy.subjects:
+            return None
+        return Principal(
+            subject=subject,
+            client_id=client_id,
+            issuer=self.settings.mcp_issuer or "",
+            scopes=scopes.intersection(policy.scopes, self.scopes),
+            products=None if policy.products == "*" else frozenset(policy.products),
+            device_ids=None if policy.device_ids == "*" else frozenset(policy.device_ids),
+            expires_at=expires_at,
+        )
+
     def metadata(self) -> dict[str, Any]:
         return {
             "resource": self.settings.mcp_resource_url,
             "authorization_servers": [self.settings.mcp_issuer],
-            "scopes_supported": sorted(READ_SCOPES),
+            "scopes_supported": sorted(self.scopes),
             "bearer_methods_supported": ["header"],
         }
 
@@ -99,7 +127,7 @@ class Auth:
         result = f'Bearer resource_metadata="{metadata}"'
         if scope is not None:
             # Only known server scopes can be placed in a response header.
-            scopes = sorted(set(scope.split()) & READ_SCOPES)
+            scopes = sorted(set(scope.split()) & self.scopes)
             result += ', error="insufficient_scope"'
             if scopes:
                 result += f', scope="{" ".join(scopes)}"'
@@ -165,7 +193,7 @@ class Auth:
 
     async def authenticate(self, authorization: str) -> Principal:
         try:
-            if self.settings.mcp_mode != "read" or len(authorization) > TOKEN_MAX_BYTES:
+            if self.settings.mcp_mode == "off" or len(authorization) > TOKEN_MAX_BYTES:
                 raise self._unauthorized()
             parts = authorization.split(" ")
             if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1]:
@@ -208,17 +236,17 @@ class Auth:
             scope = claims.get("scope", "")
             if not isinstance(scope, str):
                 raise self._unauthorized()
-            policy = self.policy.clients.get(client_id)
-            if policy is None or subject not in policy.subjects:
-                raise self._unauthorized()
-            scopes = frozenset(scope.split()) & frozenset(policy.scopes) & READ_SCOPES
-            return Principal(
-                subject=subject,
-                client_id=client_id,
-                scopes=scopes,
-                products=None if policy.products == "*" else frozenset(policy.products),
-                device_ids=None if policy.device_ids == "*" else frozenset(policy.device_ids),
+            identity = await asyncio.to_thread(
+                self.policy_identity,
+                subject,
+                client_id,
+                frozenset(scope.split()),
+                datetime.fromtimestamp(claims["exp"], UTC),
+                refresh=self.settings.mcp_mode == "propose",
             )
+            if identity is None:
+                raise self._unauthorized()
+            return identity
         except APIError:
             raise
         except (
@@ -228,6 +256,7 @@ class Auth:
             KeyError,
             RecursionError,
             OverflowError,
+            OSError,
             httpx.HTTPError,
             TimeoutError,
         ) as exc:

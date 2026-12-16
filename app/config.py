@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     admin_session_ttl_seconds: int = Field(default=28800, gt=0)
     admin_login_limit: int = Field(default=5, gt=0)
     admin_login_window_seconds: int = Field(default=300, gt=0)
-    mcp_mode: Literal["off", "read"] = "off"
+    mcp_mode: Literal["off", "read", "propose"] = "off"
     mcp_resource_url: str | None = None
     mcp_issuer: str | None = None
     mcp_jwks_url: str | None = None
@@ -62,10 +62,10 @@ class Settings(BaseSettings):
     def mcp_configuration(self) -> "Settings":
         if self.mcp_resource_url and urlsplit(self.mcp_resource_url).path != "/mcp":
             raise ValueError("MCP_RESOURCE_URL must use the exact /mcp path")
-        if self.mcp_mode == "read" and not all(
+        if self.mcp_mode != "off" and not all(
             (self.mcp_resource_url, self.mcp_issuer, self.mcp_jwks_url, self.mcp_policy_file)
         ):
-            raise ValueError("MCP read mode requires resource, issuer, JWKS and policy settings")
+            raise ValueError("Enabled MCP requires resource, issuer, JWKS and policy settings")
         return self
 
     @field_validator("public_base_url")

@@ -45,7 +45,11 @@ def create_app(
             database.verify_schema()
             files.initialize()
             files.verify_ready()
-            if configuration.mcp_mode == "read":
+            if configuration.mcp_mode != "propose":
+                from app.maintenance import invalidate_pending
+
+                invalidate_pending(database, clock())
+            if configuration.mcp_mode != "off":
                 from app.mcp_server.gateway import gateway_lifespan
 
                 async with gateway_lifespan(app.state):
@@ -67,7 +71,7 @@ def create_app(
     app.state.database = database
     app.state.storage = files
     app.state.clock = clock
-    if configuration.mcp_mode == "read":
+    if configuration.mcp_mode != "off":
         from app.mcp_server.gateway import MCPGateway
 
         app.add_middleware(MCPGateway)
@@ -75,6 +79,10 @@ def create_app(
     app.include_router(health_router)
     install_admin(app)
     install_pages(app)
+    if configuration.mcp_mode == "propose":
+        from app.security.changes import install_changes
+
+        install_changes(app)
     admin_router = protected_admin_router()
     add_upload_routes(admin_router)
     add_catalog_routes(admin_router)

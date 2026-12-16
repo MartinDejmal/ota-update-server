@@ -3,8 +3,8 @@
 Etapa [#40](https://github.com/MartinDejmal/ota-update-server/issues/40) poskytuje osm
 čtecích nástrojů přes Streamable HTTP. Server ve výchozím stavu běží s
 `MCP_MODE=off`. Vypnutý modul nezveřejňuje MCP ani jeho metadata. V režimu
-`read` agent smí číst povolené záznamy. Zápisy, návrhy změn a kontrolu
-kompatibility popisuje až [plán dalších etap](mcp-implementation.md).
+`read` agent smí číst povolené záznamy. V režimu `propose` může také
+[navrhnout založení stanice nebo odvolání tokenu](mcp-proposals.md).
 
 ## Ověření bez přístupu k infrastruktuře
 

@@ -96,6 +96,7 @@ def _verify_copy(directory: Path) -> dict:
                 "firmware_observations",
                 "admin_sessions",
                 "admin_audit",
+                "mcp_changes",
             ):
                 counts[table] = connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
             active = connection.execute(
@@ -198,7 +199,14 @@ def restore_backup(backup_dir: Path, destination: Path, *, offline: bool = False
     try:
         with closing(sqlite3.connect(target / "ota.sqlite")) as connection, connection:
             connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("BEGIN IMMEDIATE")
             revoked = connection.execute("DELETE FROM admin_sessions").rowcount
+            invalidated = connection.execute(
+                "UPDATE mcp_changes SET status='failed', decided_at=?, "
+                "decided_by='offline-recovery', error_code='recovery_restored' "
+                "WHERE status='pending'",
+                (datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z"),),
+            ).rowcount
             connection.execute(
                 "INSERT INTO admin_audit "
                 "(id, actor, action, object_type, object_id, received_at, change_json, reason) "
@@ -210,7 +218,9 @@ def restore_backup(backup_dir: Path, destination: Path, *, offline: bool = False
                     "database",
                     "ota.sqlite",
                     datetime.now(UTC).isoformat(),
-                    json.dumps({"revoked_sessions": revoked}),
+                    json.dumps(
+                        {"revoked_sessions": revoked, "invalidated_mcp_changes": invalidated}
+                    ),
                     "Restored verified offline backup; review assignments and token revocations",
                 ),
             )
@@ -222,6 +232,7 @@ def restore_backup(backup_dir: Path, destination: Path, *, offline: bool = False
             "source_server_version": manifest.get("server_version"),
             "backup_created_at": manifest.get("created_at"),
             "revoked_sessions": revoked,
+            "invalidated_mcp_changes": invalidated,
             "restored_at": datetime.now(UTC).isoformat(),
             "duration_seconds": (datetime.now(UTC) - started).total_seconds(),
         }

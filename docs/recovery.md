@@ -134,3 +134,12 @@ Simulace neznámé revize testuje odmítnutí po nezdařené migraci; nenahrazuj
 ověření každé budoucí konkrétní migrace. Ověření ARM64 a výkonu při produkčním
 objemu dat je samostatný krok. Protokol Docker zkoušky doplňuje
 [ověření etapy 6](stage6-validation.md).
+
+## Návrhy MCP při obnově
+
+Obnova v jedné transakci se zrušením správcovských session uzavře všechny
+čekající návrhy MCP jako `failed` s kódem `recovery_restored`. Vyplní čas a aktéra
+`offline-recovery`; původní koncové stavy a deduplikační záznamy zachová.
+Audit `recovery.restore` i JSON report uvádí `invalidated_mcp_changes`.
+Po obnově je nutné požadovanou změnu znovu navrhnout s novým `request_id`
+a znovu schválit. Zdrojová záloha se při tomto kroku nemění.

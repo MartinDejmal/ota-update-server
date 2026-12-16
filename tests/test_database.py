@@ -75,7 +75,7 @@ def test_upgrade_restart_and_pragmas(database):
         assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
         assert connection.exec_driver_sql("PRAGMA synchronous").scalar() == 2
         assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar() == 5000
-        assert len(inspect(connection).get_table_names()) == 15
+        assert len(inspect(connection).get_table_names()) == 16
 
 
 def test_distinct_sessions_enforce_single_active_and_open(database):
@@ -214,7 +214,8 @@ def test_frozen_migration_matches_models(database):
         assert compare_metadata(context, Base.metadata) == []
 
 
-def test_upgrade_retains_existing_release_and_admin(tmp_path):
+@pytest.mark.parametrize("revision", ["0001_initial", "0005_maintenance"])
+def test_upgrade_retains_existing_release_and_admin(tmp_path, revision):
     from alembic import command
 
     from app.db import migration_config
@@ -225,7 +226,7 @@ def test_upgrade_retains_existing_release_and_admin(tmp_path):
         config = migration_config()
         with database.engine.begin() as connection:
             config.attributes["connection"] = connection
-            command.upgrade(config, "0001_initial")
+            command.upgrade(config, revision)
             connection.execute(
                 text("""
                     INSERT INTO releases
@@ -320,3 +321,45 @@ def test_upgrade_from_stage2_preserves_existing_device_contact_and_offer(tmp_pat
             assert offer.from_firmware is None and offer.retry_generation == 0
     finally:
         database.dispose()
+
+
+def test_mcp_change_dedup_status_and_nullable_json(database):
+    from uuid import uuid4
+
+    from app.db.models import MCPChange
+
+    fields = {
+        "principal_key": "a" * 64,
+        "client_key": "raw-client",
+        "subject": "raw-subject",
+        "product": "test",
+        "request_id": str(uuid4()),
+        "action": "device.create",
+        "required_scopes": ["ota:devices:create"],
+        "request_hash": "b" * 64,
+        "precondition_hash": "c" * 64,
+        "trace_id": "trace",
+        "expires_at": datetime.now(UTC),
+    }
+    with database.session() as db, db.begin():
+        change = MCPChange(**fields)
+        db.add(change)
+        db.flush()
+        identifier = change.id
+    with database.session() as db:
+        persisted = db.get(MCPChange, identifier)
+        assert persisted.required_scopes == ["ota:devices:create"]
+        assert persisted.payload_json is None and persisted.result_json is None
+        assert persisted.created_at.utcoffset() == timedelta(0)
+        assert db.execute(
+            text("SELECT payload_json IS NULL, result_json IS NULL FROM mcp_changes WHERE id=:id"),
+            {"id": identifier},
+        ).one() == (1, 1)
+    with database.session() as db, pytest.raises(IntegrityError):
+        db.add(MCPChange(**fields))
+        db.commit()
+    with database.session() as db, db.begin():
+        db.add(MCPChange(**{**fields, "client_key": "another-client"}))
+    with database.session() as db, pytest.raises(IntegrityError):
+        db.add(MCPChange(**{**fields, "request_id": str(uuid4()), "status": "unknown"}))
+        db.commit()

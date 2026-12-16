@@ -58,3 +58,17 @@ stejný projekt Compose jako při startu. Prostředí včetně `PUBLIC_BASE_URL`
 
 Před offline zálohou pozastavte plánování a vyčkejte na ukončení běžících úloh.
 Při použití kontejnerové proxy přidejte k oběma příkazům stejné soubory Compose jako při startu.
+
+## Návrhy MCP
+
+Retence po dávkách nejvýše 100 návrhů uzavře čekající návrhy s dosaženou
+expirací jako `expired` (`change_expired`) a uloží audit. Výstup obsahuje
+`expired_mcp_changes`. Po 30 dnech od rozhodnutí (u starších koncových záznamů
+bez času rozhodnutí od expirace) nastaví `payload_json`, `reason` a `result_json`
+na SQL NULL; počet uvádí `redacted_mcp_changes`. Nikdy nemaže deduplikační klíč,
+otisky, stav, identitu, časové údaje ani reference auditu. Pole `product` a
+`device_id` zůstávají pro ověření oprávnění i po odstranění podrobností.
+Načtení takového návrhu vrací uložený stav a ID bez odstraněných podrobností;
+neopakuje původní operaci. Sledujte počet čekajících návrhů a růst SQLite DB.
+Při startu v režimu read/off se zbývající čekající návrhy uzavřou jako `failed`
+s kódem `mcp_disabled` a auditem; bez čekajících návrhů se nic nezapisuje.

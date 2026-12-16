@@ -1,0 +1,27 @@
+"use strict";
+
+const changeForm = document.getElementById("change-decision");
+changeForm?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const action = event.submitter?.value;
+  if (action !== "approve" && action !== "reject") return;
+  const reason = changeForm.elements.reason.value.trim();
+  if (action === "reject" && !reason) {
+    notify("Vyplňte důvod zamítnutí.", true);
+    return;
+  }
+  await run(event.submitter, async () => {
+    try {
+      await api("/changes/" + changeForm.dataset.changeId + "/" + action, {
+        method: "POST", body: {reason: reason || null}
+      });
+      window.location.reload();
+    } catch (error) {
+      if (error.status === 409) {
+        window.location.reload();
+        return;
+      }
+      throw error;
+    }
+  });
+});

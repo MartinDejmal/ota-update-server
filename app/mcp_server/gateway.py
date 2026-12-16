@@ -12,7 +12,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.errors import MCP_REQUEST_LIMIT, MCP_RESPONSE_LIMIT, APIError, error_response
 from app.mcp_server.auth import Auth
-from app.mcp_server.context import TOOL_SCOPES, allowed, principal_var, trace_var
+from app.mcp_server.context import CHANGE_SCOPES, TOOL_SCOPES, allowed, principal_var, trace_var
 from app.mcp_server.transport import build_transport
 from app.traffic import MCP_PATHS, RateLimiter
 
@@ -127,7 +127,12 @@ class MCPGateway:
                 if body is None:
                     return
                 name = _tool_name(body)
-                if name is not None and name in TOOL_SCOPES and not allowed(name, principal):
+                if (
+                    name is not None
+                    and name in TOOL_SCOPES
+                    and (name not in CHANGE_SCOPES or state.settings.mcp_mode == "propose")
+                    and not allowed(name, principal, state.settings.mcp_mode)
+                ):
                     needed = " ".join(sorted(TOOL_SCOPES[name]))
                     raise APIError(
                         403,

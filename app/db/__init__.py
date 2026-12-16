@@ -13,7 +13,7 @@ from alembic.util.exc import CommandError
 from sqlalchemy import URL, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
-HEAD_REVISION = "0005_maintenance"
+HEAD_REVISION = "0006_mcp_changes"
 
 
 def migration_config() -> Config:
