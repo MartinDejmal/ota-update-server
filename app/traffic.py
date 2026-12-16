@@ -13,6 +13,7 @@ from app.config import Settings
 from app.safe_logging import safe_uuid
 
 logger = logging.getLogger("ota.access")
+MCP_PATHS = ("/mcp", "/.well-known/oauth-protected-resource/mcp")
 METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 
 
@@ -23,7 +24,8 @@ class RateLimiter:
         self.settings = settings
         self.clock = clock
         self.budgets: dict[str, OrderedDict[str, tuple[float, int]]] = {
-            category: OrderedDict() for category in ("general", "checkin", "probe")
+            category: OrderedDict()
+            for category in ("general", "checkin", "probe", "mcp", "mcp_subject")
         }
         self.lock = Lock()
 
@@ -38,13 +40,18 @@ class RateLimiter:
             if entry is None:
                 if len(entries) >= self.settings.max_rate_limit_clients:
                     return max(1, math.ceil(next(iter(entries.values()))[0] - now))
-                entry = (now + self.settings.request_rate_window_seconds, 0)
+                window = (
+                    60 if category == "mcp_subject" else self.settings.request_rate_window_seconds
+                )
+                entry = (now + window, 0)
             expires, count = entry
             limit = (
                 self.settings.checkin_rate_limit
                 if category == "checkin"
                 else self.settings.request_rate_limit
             )
+            if category == "mcp_subject":
+                limit = 30
             if count >= limit:
                 return max(1, math.ceil(expires - now))
             entries[key] = (expires, count + 1)
@@ -74,6 +81,8 @@ class TrafficMiddleware:
             if path in {"/health/live", "/health/ready"}
             else "general"
         )
+        if self.limiter.settings.mcp_mode == "read" and path in MCP_PATHS:
+            category = "mcp"
         host = (scope.get("client") or ("unknown", 0))[0]
 
         async def tracked_send(message: Message) -> None:
@@ -100,7 +109,7 @@ class TrafficMiddleware:
                 "event": "request",
                 "trace_id": state["trace_id"],
                 "method": scope.get("method") if scope.get("method") in METHODS else "OTHER",
-                "path": getattr(route, "path", "<unmatched>"),
+                "path": path if category == "mcp" else getattr(route, "path", "<unmatched>"),
                 "status": status,
                 "latency_ms": round((time.monotonic() - start) * 1000, 3),
             }

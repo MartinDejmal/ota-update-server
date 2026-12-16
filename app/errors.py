@@ -10,6 +10,8 @@ from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 JSON_LIMIT = 32768
+MCP_REQUEST_LIMIT = 64 * 1024
+MCP_RESPONSE_LIMIT = 128 * 1024
 
 
 class APIError(Exception):

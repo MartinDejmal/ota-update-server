@@ -17,16 +17,19 @@ dependencies = [
   "python-multipart>=0.0.20,<1",
   "argon2-cffi>=23.1,<26",
   "tzdata>=2024.1",
+  "mcp==2.3.0",
+  "pyjwt[crypto]==2.15.1",
+  "httpx>=0.29,<1",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8,<10",
-    "httpx>=0.27,<1",
     "httpx2",
     "ruff>=0.9,<1",
     "mypy>=1.14,<2",
     "playwright>=1.66.0",
+    "trustme==1.2.1",
 ]
 
 [project.scripts]

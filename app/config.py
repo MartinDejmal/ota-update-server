@@ -2,10 +2,11 @@
 
 from ipaddress import ip_network
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,6 +32,41 @@ class Settings(BaseSettings):
     admin_session_ttl_seconds: int = Field(default=28800, gt=0)
     admin_login_limit: int = Field(default=5, gt=0)
     admin_login_window_seconds: int = Field(default=300, gt=0)
+    mcp_mode: Literal["off", "read"] = "off"
+    mcp_resource_url: str | None = None
+    mcp_issuer: str | None = None
+    mcp_jwks_url: str | None = None
+    mcp_allowed_origins: str = ""
+    mcp_policy_file: Path | None = None
+
+    @field_validator("mcp_resource_url", "mcp_issuer", "mcp_jwks_url")
+    @classmethod
+    def mcp_https_url(cls, value: str | None) -> str | None:
+        if value is not None:
+            cls.https_url(value)
+            if any(c in value for c in '"<>'):
+                raise ValueError("MCP URLs contain invalid characters")
+        return value
+
+    @field_validator("mcp_allowed_origins")
+    @classmethod
+    def mcp_origins(cls, value: str) -> str:
+        if value:
+            for origin in value.split(","):
+                cls.mcp_https_url(origin)
+                if urlsplit(origin).path:
+                    raise ValueError("MCP_ALLOWED_ORIGINS must contain exact HTTPS origins")
+        return value
+
+    @model_validator(mode="after")
+    def mcp_configuration(self) -> "Settings":
+        if self.mcp_resource_url and urlsplit(self.mcp_resource_url).path != "/mcp":
+            raise ValueError("MCP_RESOURCE_URL must use the exact /mcp path")
+        if self.mcp_mode == "read" and not all(
+            (self.mcp_resource_url, self.mcp_issuer, self.mcp_jwks_url, self.mcp_policy_file)
+        ):
+            raise ValueError("MCP read mode requires resource, issuer, JWKS and policy settings")
+        return self
 
     @field_validator("public_base_url")
     @classmethod

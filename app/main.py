@@ -45,7 +45,13 @@ def create_app(
             database.verify_schema()
             files.initialize()
             files.verify_ready()
-            yield
+            if configuration.mcp_mode == "read":
+                from app.mcp_server.gateway import gateway_lifespan
+
+                async with gateway_lifespan(app.state):
+                    yield
+            else:
+                yield
         finally:
             database.dispose()
 
@@ -61,6 +67,10 @@ def create_app(
     app.state.database = database
     app.state.storage = files
     app.state.clock = clock
+    if configuration.mcp_mode == "read":
+        from app.mcp_server.gateway import MCPGateway
+
+        app.add_middleware(MCPGateway)
     install_api_contract(app)
     app.include_router(health_router)
     install_admin(app)
