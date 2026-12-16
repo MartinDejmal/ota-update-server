@@ -101,6 +101,7 @@ Pro lokální server nastavte `DATA_DIR` a `PUBLIC_BASE_URL`, potom spusťte `uv
 | Dokument | Obsah |
 | --- | --- |
 | [Architektura a rozsah](docs/architecture.md) | Komponenty, rozhodování, bezpečnost, administrace |
+| [MCP pro agenty](docs/mcp-read.md) | Volitelné čtení, oprávnění OAuth, konfigurace klienta a test přes TLS |
 | [API v1](docs/api.md) | Požadavky, odpovědi, autentizace, idempotence a chyby |
 | [Data a OTA stavy](docs/data-and-states.md) | Datový model, historie, pokusy, potvrzení a rollback |
 | [Docker a provoz](docs/operations.md) | Volume, konfigurace, zálohy, obnova a údržba |

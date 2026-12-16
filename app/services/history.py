@@ -78,6 +78,7 @@ def get_history(
     deployment_id: str | None = None,
     limit: int = 50,
     cursor: str | None = None,
+    visible_deployments: Any = None,
 ) -> dict:
     """Return descending server-time evidence, never scanning rows into Python.
 
@@ -130,8 +131,13 @@ def get_history(
             )
         else:
             query = query.where(FirmwareObservation.device_id == device_id)
-            if deployment_id:
-                query = query.join(CheckIn, FirmwareObservation.check_in_id == CheckIn.id)
+            if deployment_id or visible_deployments is not None:
+                query = query.outerjoin(CheckIn, FirmwareObservation.check_in_id == CheckIn.id)
+        if visible_deployments is not None:
+            linked = (
+                CheckIn.deployment_id if source_kind == "firmware_observation" else Deployment.id
+            )
+            query = query.where(or_(linked.is_(None), linked.in_(visible_deployments)))
         if release is not None:
             if source_kind == "firmware_observation":
                 query = query.where(

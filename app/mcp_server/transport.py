@@ -1,0 +1,171 @@
+"""Official SDK transport for the isolated, read-only MCP catalog."""
+
+import json
+import logging
+from contextlib import AbstractAsyncContextManager
+from typing import Any
+from uuid import uuid4
+
+import anyio
+from mcp import types
+from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
+from mcp.server.lowlevel import Server
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.shared.exceptions import MCPError
+from pydantic import ValidationError
+from starlette.requests import Request
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from app.errors import MCP_REQUEST_LIMIT, APIError
+from app.mcp_server import reads
+from app.mcp_server.context import Principal, allowed, principal_var, trace_var
+
+_DESCRIPTIONS = {
+    "ota_overview": "Read global counts of offline devices and unknown, failed, rolled-back or unavailable outcomes. Requires unrestricted visibility.",
+    "ota_devices_list": "List visible devices with product and contact-state filters, recent contact, active credentials and firmware build; uses bounded cursor pages.",
+    "ota_device_get": "Read one visible device, distinguishing currently observed firmware from last confirmed firmware. Downloading an image does not confirm installation.",
+    "ota_device_history": "Read a visible device's bounded timeline filtered by kind, time, release or deployment. Raw diagnostics and network identifiers are excluded.",
+    "ota_releases_list": "List visible releases filtered by product, hardware revision and state, with build, size and file availability; uses bounded cursor pages.",
+    "ota_release_get": "Read release compatibility, version, build, SHA-256, size, notes, file availability and separately recorded integrity status. Does not hash firmware during the call.",
+    "ota_deployments_list": "List visible deployment assignments and their control and result states with device, release and state filters; uses bounded cursor pages.",
+    "ota_deployment_get": "Observe one visible deployment's control state, result, retry generation and restrictions, confirmation and timeout_due at observed_at. Does not expire attempts or prove installation from a download.",
+}
+_SAFE_CODES = frozenset(
+    {"not_found", "invalid_cursor", "validation_error", "unavailable", "response_too_large"}
+)
+
+
+def _identity(ctx: ServerRequestContext[Any]) -> tuple[Principal, str]:
+    if isinstance(ctx.request, Request):
+        state = ctx.request.scope.get("state", {})
+        principal = state.get("mcp_principal")
+        if isinstance(principal, Principal):
+            return principal, state.get("trace_id") or str(uuid4())
+    # The stateless legacy SDK creates a fresh task from the ASGI request.
+    # These variables are only a fallback; HTTP scope state is authoritative.
+    return principal_var.get(), trace_var.get()
+
+
+def _result(data: dict[str, Any], *, error: bool = False) -> types.CallToolResult:
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=json.dumps(data, ensure_ascii=False))],
+        structured_content=data,
+        is_error=error,
+    )
+
+
+def _error(code: str, trace: str, *, retryable: bool = False) -> types.CallToolResult:
+    return _result({"code": code, "trace_id": trace, "retryable": retryable}, error=True)
+
+
+def build_transport(state: Any) -> tuple[ASGIApp, AbstractAsyncContextManager[None]]:
+    """Build once per application and enter the returned lifespan before use.
+
+    Authentication, Host/Origin checks and budgets belong to the outer ASGI
+    boundary. The SDK owns protocol negotiation, discovery and JSON-RPC.
+    """
+    # SDK parse/validation logs may contain submitted values. Stop that whole
+    # namespace at its root, including loggers initialized after this function.
+    sdk_logger = logging.getLogger("mcp")
+    sdk_logger.handlers = [logging.NullHandler()]
+    sdk_logger.propagate = False
+    for name in tuple(logging.Logger.manager.loggerDict):
+        if name.startswith("mcp."):
+            child = logging.getLogger(name)
+            child.handlers.clear()
+            child.propagate = True
+
+    async def list_tools(
+        ctx: ServerRequestContext[Any], params: types.PaginatedRequestParams | None
+    ) -> types.ListToolsResult:
+        principal, _ = _identity(ctx)
+        tools = []
+        for name, (input_model, output_model) in reads.TOOLS.items():
+            if allowed(name, principal):
+                tools.append(
+                    types.Tool(
+                        name=name,
+                        description=_DESCRIPTIONS[name],
+                        input_schema=input_model.model_json_schema(),
+                        output_schema=output_model.model_json_schema(),
+                        annotations=types.ToolAnnotations(
+                            read_only_hint=True,
+                            destructive_hint=False,
+                            idempotent_hint=True,
+                            open_world_hint=False,
+                        ),
+                    )
+                )
+        return types.ListToolsResult(tools=tools)
+
+    async def call_tool(
+        ctx: ServerRequestContext[Any], params: types.CallToolRequestParams
+    ) -> types.CallToolResult:
+        principal, trace = _identity(ctx)
+        if params.name not in reads.TOOLS:
+            return _error("unknown_tool", trace)
+        if not allowed(params.name, principal):
+            return _error("insufficient_scope", trace)
+        input_model, output_model = reads.TOOLS[params.name]
+        try:
+            arguments = input_model.model_validate_json(
+                json.dumps(params.arguments or {}), strict=True, extra="forbid"
+            ).model_dump(mode="json")
+        except (ValidationError, ValueError, TypeError):
+            return _error("validation_error", trace)
+        try:
+            value = await anyio.to_thread.run_sync(
+                reads.execute, params.name, arguments, principal, state
+            )
+            safe = output_model.model_validate(value, extra="forbid").model_dump(mode="json")
+            return _result(safe)
+        except APIError as exc:
+            code = exc.code if exc.code in _SAFE_CODES else "request_error"
+            return _error(code, trace, retryable=exc.status_code in {429, 503})
+        except Exception:  # noqa: BLE001 - prevent dependency details escaping the protocol
+            return _error("internal_error", trace)
+
+    server: Server[Any] = Server(
+        "ota-update-server",
+        version="0.1.0",
+        on_list_tools=list_tools,
+        on_call_tool=call_tool,
+        get_tool_input_schema=lambda name: (
+            reads.TOOLS[name][0].model_json_schema() if name in reads.TOOLS else None
+        ),
+    )
+    # Do not export spans derived from untrusted tool parameters.
+    server.middleware.clear()
+
+    async def safe_protocol_errors(
+        ctx: ServerRequestContext[Any], call_next: CallNext
+    ) -> HandlerResult:
+        try:
+            return await call_next(ctx)
+        except MCPError as exc:
+            if exc.error.code == -32601:
+                # SDK otherwise includes the arbitrary submitted method in data.
+                raise MCPError(code=-32601, message="Method not found") from None
+            raise
+
+    server.middleware.append(safe_protocol_errors)
+    manager = StreamableHTTPSessionManager(
+        server,
+        json_response=True,
+        stateless=True,
+        security_settings=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        max_request_body_size=MCP_REQUEST_LIMIT,
+    )
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        # Preserve identity on the SDK Request across task boundaries. Never
+        # carry an identity from a previous call in transport/session objects.
+        request_state = scope.setdefault("state", {})
+        if "mcp_principal" not in request_state:
+            request_state["mcp_principal"] = principal_var.get()
+        if "trace_id" not in request_state:
+            request_state["trace_id"] = trace_var.get()
+        await manager.handle_request(scope, receive, send)
+
+    return app, manager.run()
