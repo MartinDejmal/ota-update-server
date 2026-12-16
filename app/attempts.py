@@ -13,11 +13,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models import Attempt, Deployment, Device, Offer, Release
-from app.deployments import release_eligibility
 from app.errors import APIError
 from app.policy import attempt_decision, expire_attempts
 from app.schemas import ErrorResponse, StartAttempt
 from app.security.device import authenticate_device, device_bearer
+from app.services.deployments import release_eligibility
 
 
 class AttemptResponse(BaseModel):

@@ -138,12 +138,16 @@ def test_pagination_contact_state_and_protection(registry):
 
 def test_creation_and_rotation_roll_back_when_audit_fails(registry):
     client, database, _now = registry
-    with patch("app.devices.record_admin_change", side_effect=OSError("audit unavailable")):
+    with patch(
+        "app.services.devices.record_admin_change", side_effect=OSError("audit unavailable")
+    ):
         assert register(client).status_code == 503
     with database.session() as session:
         assert session.scalar(select(Device)) is None
     device = register(client).json()
-    with patch("app.devices.record_admin_change", side_effect=OSError("audit unavailable")):
+    with patch(
+        "app.services.devices.record_admin_change", side_effect=OSError("audit unavailable")
+    ):
         response = client.post(
             f"/api/v1/admin/devices/{device['id']}/rotate-token",
             headers={"X-CSRF-Token": client.cookies.get("__Host-ota_csrf")},
@@ -156,3 +160,83 @@ def test_creation_and_rotation_roll_back_when_audit_fails(registry):
             with pytest.raises(APIError) as failure:
                 authenticate_device(value, session)
             assert failure.value.status_code == 401
+
+
+@pytest.mark.parametrize("operation", ["create", "rotate", "revoke"])
+def test_direct_device_service_rolls_back_domain_and_audit(station, operation):
+    from app.schemas import DeviceCreate
+    from app.services import Actor, devices, write_transaction
+
+    _client, database, clock, device_id, _release_id = station
+    body = DeviceCreate(
+        name="new station",
+        product="meteo",
+        hardware_revision="v1",
+        chip="esp32",
+        ota_layout="ab",
+        signing_profile="prod",
+    )
+    with database.session() as db:
+        original_digest = db.get(Device, device_id).token_digest
+    with (
+        patch("app.services.devices.record_admin_change", side_effect=OSError("audit failed")),
+        pytest.raises(OSError),
+        write_transaction(database) as db,
+    ):
+        if operation == "create":
+            devices.create_device(db, body, actor=Actor("agent:station-test"), now=clock[0])
+        elif operation == "rotate":
+            devices.rotate_token(db, device_id, actor=Actor("agent:station-test"), now=clock[0])
+        else:
+            devices.revoke_token(db, device_id, actor=Actor("agent:station-test"), now=clock[0])
+    with database.session() as db:
+        assert len(list(db.scalars(select(Device)))) == 1
+        assert db.get(Device, device_id).token_digest == original_digest
+        assert db.scalar(select(AdminAudit)) is None
+
+
+def test_direct_device_service_uses_supplied_actor_time_and_caller_transaction(station):
+    from app.schemas import DeviceCreate
+    from app.services import Actor, devices, write_transaction
+
+    _client, database, clock, _device_id, _release_id = station
+    actor = Actor("agent:station-test")
+    body = DeviceCreate(
+        name="new station",
+        product="meteo",
+        hardware_revision="v1",
+        chip="esp32",
+        ota_layout="ab",
+        signing_profile="prod",
+    )
+    with write_transaction(database) as db:
+        created = devices.create_device(db, body, actor=actor, now=clock[0])
+        devices.revoke_token(db, created["id"], actor=actor, now=clock[0])
+        devices.revoke_token(db, created["id"], actor=actor, now=clock[0])
+        rotated = devices.rotate_token(db, created["id"], actor=actor, now=clock[0])
+        assert rotated["token"] != created["token"]
+        assert db.in_transaction()
+    with database.session() as db:
+        audits = list(db.scalars(select(AdminAudit).where(AdminAudit.object_id == created["id"])))
+        assert [row.action for row in audits] == [
+            "device.create",
+            "device.revoke_token",
+            "device.rotate_token",
+        ]
+        assert all(row.actor == actor.name and row.received_at == clock[0] for row in audits)
+        assert devices.detail_device(db, created["id"], now=clock[0])["credentials_active"]
+        assert authenticate_device(f"Bearer {rotated['token']}", db).id == created["id"]
+
+
+def test_device_http_errors_and_no_secret_responses(registry):
+    client, _database, _now = registry
+    assert client.get("/api/v1/admin/devices", params={"cursor": "broken"}).status_code == 422
+    assert client.get("/api/v1/admin/devices/not-a-uuid").status_code == 422
+    headers = {"X-CSRF-Token": client.cookies.get("__Host-ota_csrf")}
+    for action in ("rotate-token", "revoke-token"):
+        response = client.post(f"/api/v1/admin/devices/{uuid4()}/{action}", headers=headers)
+        assert response.status_code == 404
+        assert "token" not in response.json()
+    created = register(client).json()
+    response = client.post(f"/api/v1/admin/devices/{created['id']}/revoke-token", headers=headers)
+    assert response.status_code == 204 and response.content == b""

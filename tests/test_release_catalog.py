@@ -150,3 +150,31 @@ def test_unsafe_storage_key_cannot_reference_other_file(catalog):
     release = insert_release(database, settings)
     release.storage_key = "../ota.sqlite"
     assert release_availability(settings.firmware_dir, release) == "invalid"
+
+
+def test_catalog_services_rollback_and_explicit_actor(catalog):
+    from app.services import Actor, write_transaction
+    from app.services.catalog import patch_release, withdraw_release
+
+    _client, database, settings = catalog
+    release = insert_release(database, settings)
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    with pytest.raises(RuntimeError, match="rollback"), write_transaction(database) as db:
+        patch_release(db, release.id, notes="changed", actor=Actor("operator"), now=now)
+        withdraw_release(db, release.id, reason="stop", actor=Actor("operator"), now=now)
+        raise RuntimeError("rollback")
+    with database.session() as db:
+        assert db.get(Release, release.id).notes == "original"
+        assert db.get(Release, release.id).state == "available"
+        assert db.scalar(select(AdminAudit).where(AdminAudit.object_id == release.id)) is None
+    with write_transaction(database) as db:
+        patch_release(db, release.id, notes="changed", actor=Actor("operator"), now=now)
+        patch_release(db, release.id, notes="changed", actor=Actor("operator"), now=now)
+        withdraw_release(db, release.id, reason="stop", actor=Actor("operator"), now=now)
+        withdraw_release(db, release.id, reason="stop", actor=Actor("operator"), now=now)
+    with database.session() as db:
+        logs = list(db.scalars(select(AdminAudit).where(AdminAudit.object_id == release.id)))
+        assert [log.action for log in logs] == ["release.notes", "release.withdraw"]
+        assert all(log.actor == "operator" and log.received_at == now for log in logs)
+        assert logs[-1].reason == "stop"
+        assert db.get(Release, release.id).withdrawn_at == now

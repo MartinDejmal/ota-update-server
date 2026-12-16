@@ -6,23 +6,21 @@ import tempfile
 from pathlib import Path
 from threading import BoundedSemaphore
 from typing import BinaryIO
-from uuid import uuid4
 
 from fastapi import APIRouter, Request
 from pydantic import UUID4, BaseModel, ValidationError
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
-from sqlalchemy import select, text
 from starlette.concurrency import run_in_threadpool
 
-from app.db.models import AdminCredential, AdminSession, Release
+from app.db.models import AdminSession
 from app.errors import APIError
-from app.firmware.artifacts import publish_artifact, validate_artifact
 from app.firmware.staging import staging_lock
 from app.schemas import ReleaseMetadata
-from app.security.admin import COOKIE
+from app.security.admin import COOKIE, admin_actor
 from app.security.admin import digest as token_digest
-from app.security.audit import record_admin_change
+from app.services import write_transaction
+from app.services.upload import prepare_release, register_release
 
 
 class UploadedRelease(BaseModel):
@@ -120,48 +118,20 @@ def finalize_upload(request: Request, staged: StagedMultipart) -> dict:
     staged.file.flush()
     os.fsync(staged.file.fileno())
     staged.file.close()
-    image_metadata = validate_artifact(staged.path, metadata)
-    digest = staged.hasher.hexdigest()
-    destination = request.app.state.storage.firmware_dir / f"{digest}.bin"
-    publish_artifact(staged.path, destination, digest)
-    with request.app.state.database.session() as session, session.begin():
-        session.execute(text("BEGIN IMMEDIATE"))
+    prepared = prepare_release(
+        staged.path,
+        request.app.state.storage.firmware_dir,
+        metadata,
+        sha256=staged.hasher.hexdigest(),
+        size=staged.size,
+    )
+    with write_transaction(request.app.state.database) as session:
+        # Upload I/O can outlive an administrator session; recheck under the write lock.
+        now = request.app.state.clock()
         login = session.get(AdminSession, token_digest(request.cookies.get(COOKIE, "")))
-        if not login or login.expires_at <= request.app.state.clock():
+        if not login or login.expires_at <= now:
             raise APIError(401, "authentication_required")
-        if session.scalar(
-            select(Release).where(
-                Release.product == metadata.product, Release.build == metadata.build
-            )
-        ):
-            raise APIError(409, "release_exists")
-        credential = session.get(AdminCredential, 1)
-        release = Release(
-            id=str(uuid4()),
-            artifact_sha256=digest,
-            size=staged.size,
-            storage_key=destination.name,
-            image_metadata=image_metadata,
-            created_at=request.app.state.clock(),
-            **metadata.model_dump(),
-        )
-        session.add(release)
-        audit = record_admin_change(
-            session,
-            actor=credential.username,
-            action="release.create",
-            object_type="release",
-            object_id=release.id,
-            change={
-                "build": release.build,
-                "product": release.product,
-                "sha256": digest,
-                "size": staged.size,
-            },
-        )
-        audit.received_at = request.app.state.clock()
-        session.flush()
-        return {"id": release.id, "sha256": digest, "size": staged.size}
+        return register_release(session, prepared, actor=admin_actor(session), now=now)
 
 
 def add_upload_routes(router: APIRouter) -> None:

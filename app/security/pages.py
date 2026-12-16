@@ -8,10 +8,10 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from pydantic import UUID4
 
-from app.devices import device_response, get_device
 from app.errors import APIError
-from app.history import get_history
 from app.security.admin import require_admin, templates
+from app.services.devices import device_response, get_device
+from app.services.history import get_history
 
 KINDS = {
     "check_in": "Kontakt",

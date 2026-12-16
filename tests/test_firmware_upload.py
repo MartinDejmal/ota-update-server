@@ -7,12 +7,12 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from starlette.requests import ClientDisconnect
 
 from app.config import Settings
 from app.db import Database
-from app.db.models import Release
+from app.db.models import AdminAudit, AdminSession, Release
 from app.main import create_app
 from app.security.admin_commands import create_admin
 
@@ -174,9 +174,92 @@ def test_limit_and_post_publication_failure(uploaded):
     settings.max_firmware_bytes = 100
     assert upload(client, image_bytes()).status_code == 413
     settings.max_firmware_bytes = 8388608
-    with patch("app.firmware.upload.record_admin_change", side_effect=OSError("DB failed")):
+    with patch("app.services.upload.record_admin_change", side_effect=OSError("DB failed")):
         assert upload(client, image_bytes()).status_code == 503
     with database.session() as db:
         assert db.scalar(select(Release)) is None
     assert len(list(settings.firmware_dir.iterdir())) == 1
     assert not list(settings.tmp_dir.iterdir())
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_session_revoked_or_expired_during_publication(uploaded, expired):
+    from datetime import UTC, datetime
+
+    from app.services.upload import prepare_release
+
+    client, database, settings = uploaded
+
+    def publish_then_revoke(*args, **kwargs):
+        prepared = prepare_release(*args, **kwargs)
+        with database.session() as db, db.begin():
+            if expired:
+                for login in db.scalars(select(AdminSession)):
+                    login.expires_at = datetime(2000, 1, 1, tzinfo=UTC)
+            else:
+                db.execute(delete(AdminSession))
+        return prepared
+
+    with patch("app.firmware.upload.prepare_release", publish_then_revoke):
+        response = upload(client, image_bytes())
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "authentication_required"
+    with database.session() as db:
+        assert db.scalar(select(Release)) is None
+        assert db.scalar(select(AdminAudit).where(AdminAudit.action == "release.create")) is None
+    assert not list(settings.tmp_dir.iterdir())
+    assert len(list(settings.firmware_dir.iterdir())) == 1
+    assert client.app.state.upload_slots.acquire(blocking=False)
+    client.app.state.upload_slots.release()
+
+
+def test_service_registration_uses_actor_clock_and_caller_transaction(uploaded):
+    from datetime import UTC, datetime
+
+    from app.schemas import ReleaseMetadata
+    from app.services import Actor, write_transaction
+    from app.services.upload import prepare_release, register_release
+
+    _client, database, settings = uploaded
+    staged = settings.tmp_dir / "service.upload"
+    staged.write_bytes(image_bytes())
+    prepared = prepare_release(
+        staged,
+        settings.firmware_dir,
+        ReleaseMetadata(
+            product="meteo",
+            hardware_revision="v1",
+            chip="esp32",
+            ota_layout="ab",
+            signing_profile="test",
+            build=1,
+            version="1.0",
+        ),
+        sha256=hashlib.sha256(image_bytes()).hexdigest(),
+        size=len(image_bytes()),
+    )
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    with pytest.raises(RuntimeError, match="rollback"), write_transaction(database) as db:
+        register_release(db, prepared, actor=Actor("service-actor"), now=now)
+        raise RuntimeError("rollback")
+    with database.session() as db:
+        assert db.scalar(select(Release)) is None
+        assert db.scalar(select(AdminAudit).where(AdminAudit.action == "release.create")) is None
+    with write_transaction(database) as db:
+        result = register_release(db, prepared, actor=Actor("service-actor"), now=now)
+    with database.session() as db:
+        release = db.get(Release, result["id"])
+        audit = db.scalar(select(AdminAudit).where(AdminAudit.object_id == release.id))
+        assert release.created_at == audit.received_at == now
+        assert audit.actor == "service-actor"
+        assert audit.change_json == {
+            "build": 1,
+            "product": "meteo",
+            "sha256": prepared.sha256,
+            "size": prepared.size,
+        }
+    from app.errors import APIError
+
+    with pytest.raises(APIError) as error, write_transaction(database) as db:
+        register_release(db, prepared, actor=Actor("service-actor"), now=now)
+    assert (error.value.status_code, error.value.code) == (409, "release_exists")
