@@ -94,6 +94,36 @@ class DeploymentInput(Model):
     deployment_id: UUID4
 
 
+class DeploymentCheckInput(Model):
+    device_id: UUID4
+    release_id: UUID4
+
+
+AssignmentReason = Literal[
+    "active_deployment_exists", "release_unavailable", "incompatible", "already_running"
+]
+
+
+class DeploymentCheckOutput(Model):
+    allowed: bool
+    reason: AssignmentReason | Literal["credentials_inactive", "ota_slot_size_unknown"] | None
+    web_reason: AssignmentReason | None
+    credentials_active: bool
+    ota_slot_size: int | None
+    device_id: UUID4
+    release_id: UUID4
+    current_build: int | None
+    current_sha256: Hash | None
+    target_build: int
+    target_sha256: Hash
+    size: int
+    product: str
+    hardware_revision: str
+    chip: str
+    ota_layout: str
+    signing_profile: str
+
+
 class Firmware(Model):
     build: int
     sha256: Hash | None = None

@@ -259,3 +259,61 @@ def test_official_sdk_client_over_asgi(monkeypatch):
             assert result.is_error is False
 
     anyio.run(check)
+
+
+@pytest.mark.parametrize("mode", ["read", "propose"])
+@pytest.mark.parametrize(
+    "missing_scope",
+    [None, "ota:devices:read", "ota:releases:read", "ota:deployments:read"],
+)
+def test_deployment_check_sdk_scopes_and_schema(station, mode, missing_scope):
+    import httpx2
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    from app.db.models import Device
+
+    original, database, _, device_id, release_id = station
+    with database.session() as db, db.begin():
+        db.get(Device, device_id).ota_slot_size = 1024
+    state = original.app.state
+    state.settings = state.settings.model_copy(update={"mcp_mode": mode})
+    scopes = {"ota:devices:read", "ota:releases:read", "ota:deployments:read"}
+    if missing_scope:
+        scopes.remove(missing_scope)
+    principal = Principal("sdk-user", "sdk", frozenset(scopes), None, None)
+
+    async def check():
+        app, lifespan = build_transport(state)
+
+        async def authenticated(scope: Scope, receive: Receive, send: Send) -> None:
+            scope["state"] = {"mcp_principal": principal, "trace_id": "check-trace"}
+            await app(scope, receive, send)
+
+        async with (
+            lifespan,
+            httpx2.AsyncClient(transport=httpx2.ASGITransport(app=authenticated)) as http,
+            Client(streamable_http_client("http://ota.test/mcp", http_client=http)) as sdk,
+        ):
+            tools = {tool.name: tool for tool in (await sdk.list_tools()).tools}
+            assert ("ota_deployment_check" in tools) is (missing_scope is None)
+            if missing_scope is None:
+                tool = tools["ota_deployment_check"]
+                assert tool.input_schema["additionalProperties"] is False
+                assert tool.output_schema["additionalProperties"] is False
+                assert set(tool.input_schema["required"]) == {"device_id", "release_id"}
+                assert tool.annotations.read_only_hint is True
+                assert tool.annotations.idempotent_hint is True
+            result = await sdk.call_tool(
+                "ota_deployment_check", {"device_id": device_id, "release_id": release_id}
+            )
+            assert result.is_error is (missing_scope is not None)
+            if missing_scope:
+                assert result.structured_content["code"] == "insufficient_scope"
+            else:
+                assert result.structured_content["allowed"] is True
+                assert result.structured_content["web_reason"] is None
+                assert result.structured_content["ota_slot_size"] == 1024
+                assert result.structured_content == json.loads(result.content[0].text)
+
+    anyio.run(check)

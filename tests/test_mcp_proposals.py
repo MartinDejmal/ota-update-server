@@ -4,7 +4,9 @@ import hashlib
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 from uuid import uuid4
 
 import httpx
@@ -114,7 +116,7 @@ def value(response):
     return result["structuredContent"]
 
 
-def approve(client, identifier):
+def login(client):
     page = client.get("/admin/login")
     csrf = re.search('name="csrf_token" value="([^"]+)"', page.text)[1]
     assert (
@@ -125,6 +127,10 @@ def approve(client, identifier):
         ).status_code
         == 303
     )
+
+
+def approve(client, identifier):
+    login(client)
     return client.post(
         f"/api/v1/admin/changes/{identifier}/approve",
         json={},
@@ -350,3 +356,201 @@ def test_release_proposals_via_mcp_and_web(releases, caplog):
     again = call("ota_release_withdraw", target | {"request_id": str(uuid4())})
     assert again.json()["result"]["structuredContent"]["code"] == "release_unavailable"
     assert notes not in caplog.text
+
+
+DEPLOY_READ = ["ota:devices:read", "ota:releases:read", "ota:deployments:read"]
+DEPLOY_SCOPES = DEPLOY_READ + [
+    "ota:deployments:create",
+    "ota:deployments:cancel",
+    "ota:deployments:retry",
+    "ota:history:read",
+]
+
+
+@pytest.fixture
+def deployment_pilot(pilot):
+    client, _, rpc, settings, _ = pilot
+    login(client)
+    csrf = {"X-CSRF-Token": client.cookies.get("__Host-ota_csrf")}
+    profile = {
+        "product": "sen66",
+        "hardware_revision": "r1",
+        "chip": "esp32",
+        "ota_layout": "ab",
+        "signing_profile": "test",
+    }
+    device = client.post(
+        "/api/v1/admin/devices", json=profile | {"name": "lab"}, headers=csrf
+    ).json()
+    release = client.post(
+        "/api/v1/admin/releases",
+        files={
+            "file": ("application.bin", image_bytes()),
+            "metadata": (None, json.dumps(profile | {"build": 2, "version": "1.0"})),
+        },
+        headers=csrf,
+    ).json()
+    pair = {"device_id": device["id"], "release_id": release["id"]}
+    auth = {"Authorization": "Bearer " + device["token"]}
+
+    def policy(ids):
+        settings.mcp_policy_file.write_text(
+            json.dumps(
+                {
+                    "clients": {
+                        "cli": {
+                            "subjects": ["owner"],
+                            "scopes": DEPLOY_SCOPES,
+                            "products": ["sen66"],
+                            "device_ids": ids,
+                        }
+                    }
+                }
+            )
+        )
+
+    policy([device["id"]])
+
+    def call(tool=None, args=None, scopes=DEPLOY_SCOPES):
+        return rpc(tool, args, scopes=scopes)
+
+    def decide_web(change):
+        return client.post(
+            f"/api/v1/admin/changes/{change['change_id']}/approve", json={}, headers=csrf
+        )
+
+    return client, call, pair, auth, policy, decide_web
+
+
+def test_deployment_visibility_pilot_and_revocation(deployment_pilot):
+    client, call, pair, auth, policy, decide_web = deployment_pilot
+    catalog = {tool["name"]: tool for tool in call().json()["result"]["tools"]}
+    assert catalog["ota_deployment_check"]["annotations"]["readOnlyHint"]
+    for action in ["create", "retry", "cancel"]:
+        assert not catalog["ota_deployment_" + action]["annotations"]["readOnlyHint"]
+    tool = "ota_deployment_create"
+    body = pair | {"request_id": str(uuid4()), "reason": "lab"}
+    for scope in [*DEPLOY_READ, "ota:deployments:create"]:
+        assert call(tool, body, [s for s in DEPLOY_SCOPES if s != scope]).status_code == 403
+    check = value(call("ota_deployment_check", pair))
+    assert check["reason"] == "ota_slot_size_unknown" and check["web_reason"] is None
+    assert call(tool, body).json()["result"]["structuredContent"]["code"] == "ota_slot_size_unknown"
+    assert call(tool, body | {"device_ids": [pair["device_id"]]}).json()["result"]["isError"]
+    from test_checkin import payload
+
+    assert client.post("/api/v1/check-in", json=payload(), headers=auth).status_code == 200
+    assert value(call("ota_deployment_check", pair))["allowed"]
+    proposal = value(call(tool, body))
+    policy([])
+    assert (
+        call(tool, body | {"request_id": str(uuid4())}).json()["result"]["structuredContent"][
+            "code"
+        ]
+        == "not_found"
+    )
+    assert decide_web(proposal).status_code == 409
+    policy([pair["device_id"]])
+    assert value(call("ota_change_get", {"change_id": proposal["change_id"]}))["status"] == "stale"
+    assert value(call("ota_deployment_check", pair))["allowed"]
+
+
+def test_deployment_signed_mcp_web_and_device(deployment_pilot):
+    from test_checkin import payload
+    from test_events import event
+
+    client, call, pair, auth, _, decide_web = deployment_pilot
+
+    def checkin(events=None):
+        body = payload()
+        body["events"] = events or []
+        return client.post("/api/v1/check-in", json=body, headers=auth).json()
+
+    def submit(action, params, scopes=DEPLOY_SCOPES):
+        body = params | {"request_id": str(uuid4()), "reason": "Pilot <script>test</script>"}
+        tool = "ota_deployment_" + action
+        pending = value(call(tool, body, scopes))
+        assert pending["status"] == "pending"
+        page = client.get(pending["review_url"]).text
+        assert "<script>test</script>" not in page
+        assert all(v in page for v in pair.values())
+        assert "a" * 64 in page and hashlib.sha256(image_bytes()).hexdigest() in page
+        if action == "cancel":
+            assert "Již stažený" in page and pending["impact"]["warning"]
+            assert pending["impact"]["target_sha256"] is None
+            assert pending["impact"]["current_build"] is None
+        if action == "retry":
+            assert pending["impact"]["retry_block"] == "retry_backoff"
+        assert decide_web(pending).json()["status"] == "applied"
+        applied = value(call("ota_change_get", {"change_id": pending["change_id"]}, scopes))
+        assert value(call(tool, body, scopes)) == applied
+        assert "reason" not in applied["result"]
+        return applied
+
+    assert checkin()["ota"] is None
+    created = submit("create", pair)
+    assert created["impact"]["device_count"] == 1
+    assert created["result"]["result_state"] == "pending"
+    deployment = {"deployment_id": created["result"]["id"]}
+    page = client.get(created["review_url"]).text
+    links = re.findall(r'href="([^"]+\?deployment_id=[^"]+)"', page)
+    assert len(links) == 2
+    for url in links:
+        assert client.get(url).status_code == 200
+    offer = checkin()["ota"]
+    attempt = str(uuid4())
+    assert (
+        client.post(
+            "/api/v1/attempts",
+            headers=auth,
+            json={
+                "attempt_id": attempt,
+                "offer_id": offer["offer_id"],
+                "from_firmware": payload()["firmware"],
+            },
+        ).status_code
+        == 201
+    )
+    failure = event(
+        attempt,
+        "failed",
+        sequence=1,
+        error_code="network_timeout",
+        running_firmware=payload()["firmware"],
+    )
+    assert checkin([failure])["accepted_event_ids"] == [failure["event_id"]]
+    retry = submit("retry", deployment | {"expected_generation": 0})
+    assert retry["result"]["retry_generation"] == 1
+    detail = value(call("ota_deployment_get", deployment))
+    assert detail["retry_generation"] == 1 and detail["confirmed_at"] is None
+    cancel = submit("cancel", deployment, ["ota:deployments:read", "ota:deployments:cancel"])
+    assert cancel["result"]["control_state"] == "cancelled"
+    assert checkin()["ota"] is None
+    assert value(call("ota_device_history", deployment | {"device_id": pair["device_id"]}))["items"]
+
+
+def test_web_and_approved_assignment_race(deployment_pilot):
+    from test_checkin import payload
+
+    client, call, pair, auth, _, decide_web = deployment_pilot
+    assert client.post("/api/v1/check-in", json=payload(), headers=auth).status_code == 200
+    pending = value(
+        call("ota_deployment_create", pair | {"request_id": str(uuid4()), "reason": "race"})
+    )
+    barrier = Barrier(2, timeout=10)
+    csrf = {"X-CSRF-Token": client.cookies.get("__Host-ota_csrf")}
+
+    def manual():
+        barrier.wait()
+        return client.post("/api/v1/admin/deployments", json=pair, headers=csrf)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        web = pool.submit(manual)
+        barrier.wait()
+        approved = decide_web(pending)
+        direct = web.result()
+    assert (approved.status_code, direct.status_code) in {(200, 409), (409, 201)}
+    conflict = direct if approved.is_success else approved
+    assert conflict.json()["error"]["code"] == "active_deployment_exists"
+    status = value(call("ota_change_get", {"change_id": pending["change_id"]}))
+    assert status["status"] == ("applied" if approved.is_success else "stale")
+    assert len(value(call("ota_deployments_list", {"state": "active"}))["items"]) == 1

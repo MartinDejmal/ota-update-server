@@ -16,7 +16,7 @@ from app.errors import APIError
 from app.mcp_server import schemas as s
 from app.mcp_server.context import Principal
 from app.pagination import decode_cursor, encode_cursor
-from app.services import catalog, deployments, devices, history, overview
+from app.services import catalog, deployment_check, deployments, devices, history, overview
 
 TOOLS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "ota_overview": (s.Empty, s.OverviewOutput),
@@ -27,6 +27,7 @@ TOOLS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "ota_release_get": (s.ReleaseInput, s.ReleaseDetail),
     "ota_deployments_list": (s.DeploymentsInput, s.DeploymentsOutput),
     "ota_deployment_get": (s.DeploymentInput, s.DeploymentDetail),
+    "ota_deployment_check": (s.DeploymentCheckInput, s.DeploymentCheckOutput),
 }
 _CURSOR_KEY = secrets.token_bytes(32)
 # The transport duplicates these data into text and structuredContent. Leave room
@@ -166,6 +167,10 @@ def execute(name: str, arguments: dict, principal: Principal, state: Any) -> dic
             data["notes_truncated"] = len(data["notes"]) > 4096
             data["notes"] = data["notes"][:4096]
             result = _project(s.ReleaseDetail, data)
+        elif name == "ota_deployment_check":
+            _get(db, _device_query(principal), Device.id, args["device_id"])
+            _get(db, _release_query(principal), Release.id, args["release_id"])
+            result = deployment_check.check(db, args["device_id"], args["release_id"], directory)
         elif name == "ota_deployment_get":
             row = _get(db, _deployment_query(principal), Deployment.id, args["deployment_id"])
             data = deployments.deployment_detail(db, row.id, state.settings, now).model_dump()

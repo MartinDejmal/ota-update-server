@@ -316,8 +316,9 @@ def test_tls_client(tmp_path, monkeypatch, station):
                     "ota_device_history": {"device_id": device_id},
                     "ota_release_get": {"release_id": release_id},
                     "ota_deployment_get": {"deployment_id": deployment.id},
+                    "ota_deployment_check": {"device_id": device_id, "release_id": release_id},
                 }
-                assert len(tools.tools) == 8
+                assert len(tools.tools) == 9
                 for tool in tools.tools:
                     result = await sdk.call_tool(tool.name, inputs.get(tool.name, {}))
                     assert not result.is_error, tool.name

@@ -27,6 +27,7 @@ TOOL_SCOPES = {
     "ota_releases_list": {"ota:releases:read"},
     "ota_release_get": {"ota:releases:read"},
     "ota_deployments_list": {"ota:deployments:read"},
+    "ota_deployment_check": {"ota:deployments:read", "ota:devices:read", "ota:releases:read"},
     "ota_deployment_get": {"ota:deployments:read"},
 }
 READ_SCOPES = frozenset().union(*TOOL_SCOPES.values())
@@ -38,7 +39,10 @@ CHANGE_SCOPES = {
     "ota_release_import": {"ota:releases:read", "ota:releases:import"},
     "ota_release_set_notes": {"ota:releases:read", "ota:releases:edit"},
     "ota_release_withdraw": {"ota:releases:read", "ota:releases:withdraw"},
-    # Status requires a complete pair of scopes for at least one proposal type.
+    "ota_deployment_create": TOOL_SCOPES["ota_deployment_check"] | {"ota:deployments:create"},
+    "ota_deployment_cancel": {"ota:deployments:read", "ota:deployments:cancel"},
+    "ota_deployment_retry": {"ota:deployments:read", "ota:deployments:retry"},
+    # Status requires a complete set of scopes for at least one proposal type.
     "ota_change_get": set(),
 }
 TOOL_SCOPES.update(CHANGE_SCOPES)

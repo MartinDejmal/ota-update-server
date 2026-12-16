@@ -41,14 +41,19 @@ def attempt_decision(
 
 
 def retry_status(
-    db: Session, device_id: str, deployment: Deployment, settings: Settings, now: datetime
+    db: Session,
+    device_id: str,
+    deployment: Deployment,
+    settings: Settings,
+    now: datetime,
+    *,
+    project_expiry: bool = False,
 ) -> tuple[Block | None, datetime | None]:
-    opened = db.scalar(
-        select(Attempt).where(
-            Attempt.device_id == device_id,
-            Attempt.status.in_(OPEN),
-        )
-    )
+    opened_query = select(Attempt).where(Attempt.device_id == device_id, Attempt.status.in_(OPEN))
+    cutoff = now - timedelta(seconds=settings.attempt_idle_timeout_seconds)
+    if project_expiry:
+        opened_query = opened_query.where(Attempt.last_activity_at > cutoff)
+    opened = db.scalar(opened_query)
     if opened:
         return "attempt_active", None
     generation = (
@@ -63,7 +68,9 @@ def retry_status(
     )
     if latest is None:
         return None, None
-    if latest.status == "unknown":
+    if latest.status == "unknown" or (
+        project_expiry and latest.status in OPEN and latest.last_activity_at <= cutoff
+    ):
         return "attempt_result_unknown", None
     if latest.status in ("confirmed", "rolled_back"):
         return "release_blocked", None

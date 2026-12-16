@@ -1,11 +1,11 @@
 # MCP B · Čtení dat OTA serveru
 
-Etapa [#40](https://github.com/MartinDejmal/ota-update-server/issues/40) poskytuje osm
+Od [etapy E](mcp-deployments.md) server poskytuje devět
 čtecích nástrojů přes Streamable HTTP. Server ve výchozím stavu běží s
 `MCP_MODE=off`. Vypnutý modul nezveřejňuje MCP ani jeho metadata. V režimu
 `read` agent smí číst povolené záznamy. V režimu `propose` může také
-[navrhnout založení stanice nebo odvolání tokenu](mcp-proposals.md)
-a [změny vydání firmwaru](mcp-releases.md).
+[navrhnout založení stanice nebo odvolání tokenu](mcp-proposals.md),
+[změny vydání firmwaru](mcp-releases.md) a [nasazení](mcp-deployments.md).
 
 ## Ověření bez přístupu k infrastruktuře
 
@@ -23,7 +23,7 @@ V PowerShellu zapni volitelný test pomocí `$env:OTA_TEST_CODEX="1"`.
 portech loopbacku. Jeden proces aplikace obslouží stanici a MCP, druhý server
 poskytne zkušební JWKS. Test vytvoří dočasnou CA, podepíše krátkodobý přístupový
 token a založí databázi s jednou stanicí, vydáním a přiřazením. Ověří
-metadata, výzvu 401, seznam nástrojů, všech osm volání SDK a shodu textu s
+metadata, výzvu 401, seznam nástrojů, všech devět volání SDK a shodu textu s
 `structuredContent`. Volitelně spustí `codex app-server` s dočasným CODEX_HOME
 a předá mu token prostředím. Ověří nabídku nástrojů a ID stanice vrácené
 voláním `ota_devices_list`. Neodesílá prompt modelu.
@@ -126,6 +126,7 @@ v politice a restartuj službu nebo uzavři přístup na privátní proxy.
 | `ota_device_history` | ota:devices:read a ota:history:read | Časová osa bez syrové diagnostiky, filtr času, typu, vydání nebo nasazení |
 | `ota_releases_list`, `ota_release_get` | ota:releases:read | Katalog a dostupnost, v detailu SHA-256, poznámky a výsledek posledního auditu |
 | `ota_deployments_list`, `ota_deployment_get` | ota:deployments:read | Stav řízení a výsledek, v detailu retry a timeout_due bez exspirace pokusu |
+| `ota_deployment_check` | ota:devices:read, ota:releases:read a ota:deployments:read | [Kontrola přiřazení](mcp-deployments.md) bez rezervace nebo zápisu |
 | `ota_overview` | ota:overview a oba rozsahy `"*"` | Celkové provozní počty |
 
 Příklad pro `ota_device_history` používá skutečné ID z `ota_devices_list`.

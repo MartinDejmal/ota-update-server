@@ -126,6 +126,20 @@ def install_changes(app: FastAPI) -> None:
                     "state",
                     "active_deployment_ids",
                     "active_deployment_count",
+                    "device_id",
+                    "current_build",
+                    "current_sha256",
+                    "target_build",
+                    "target_sha256",
+                    "credentials_active",
+                    "ota_slot_size",
+                    "device_count",
+                    "control_state",
+                    "result_state",
+                    "retry_generation",
+                    "expected_generation",
+                    "retry_block",
+                    "next_retry_at",
                 ):
                     if key in snapshot:
                         impact[key] = snapshot[key]
@@ -199,6 +213,7 @@ def install_changes(app: FastAPI) -> None:
                     authorized=lambda row: authorized(row, request.app.state),
                     prepared=prepared,
                     preparation_error=preparation_error,
+                    settings=app.state.settings,
                 )
                 result = {"id": change.id, "status": change.status}
                 error = change.error_code
