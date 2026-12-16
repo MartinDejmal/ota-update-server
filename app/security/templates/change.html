@@ -41,8 +41,8 @@
 {% if status == 'pending' %}
 <form id="change-decision" data-change-id="{{ change.id }}">
 <label>Důvod rozhodnutí (povinný při zamítnutí)<textarea name="reason" maxlength="256"></textarea></label>
-<button type="submit" value="approve">Schválit změnu</button>
-<button type="submit" value="reject">Zamítnout změnu</button>
+<button disabled type="submit" value="approve">Schválit změnu</button>
+<button disabled type="submit" value="reject">Zamítnout změnu</button>
 </form>
 {% endif %}
 {% endblock %}

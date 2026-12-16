@@ -67,7 +67,9 @@ def test_propose_approve_activate_and_revoke(change_browser):
     expect(page.locator("main")).to_contain_text("<script>reason</script>")
     endpoint = f"/api/v1/admin/changes/{identifier}/approve"
     assert page.request.post(endpoint, data={}).status == 403
-    page.get_by_role("button", name="Schválit změnu", exact=True).click()
+    with page.expect_response(base + endpoint) as approval:
+        page.get_by_role("button", name="Schválit změnu", exact=True).click()
+    assert approval.value.status == 200 and approval.value.request.method == "POST"
     expect(page.locator("#change-status")).to_have_text("applied")
     page.get_by_role("link", name="Výsledná stanice:").click()
     device_id = page.url.rsplit("/", 1)[1]

@@ -29,3 +29,6 @@ changeForm?.addEventListener("submit", async event => {
     }
   });
 });
+
+// A click before this deferred script loads would submit the form as a GET.
+changeForm?.querySelectorAll('button[type="submit"]').forEach(button => button.disabled = false);
