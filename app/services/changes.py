@@ -11,15 +11,19 @@ from pydantic import UUID4, TypeAdapter, ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.config import Settings
 from app.db.models import Deployment, Device, MCPChange
 from app.errors import APIError
 from app.mcp_server.context import CHANGE_SCOPES, Principal
 from app.schemas import DeviceCreate
 from app.security.audit import record_admin_change
-from app.services import Actor, catalog, release_changes, upload
+from app.services import Actor, catalog, deployment_changes, deployments, release_changes, upload
 from app.services.upload import PreparedRelease
 
 SCOPES = {
+    "deployment.create": CHANGE_SCOPES["ota_deployment_create"],
+    "deployment.cancel": CHANGE_SCOPES["ota_deployment_cancel"],
+    "deployment.retry": CHANGE_SCOPES["ota_deployment_retry"],
     "device.create": CHANGE_SCOPES["ota_device_create"],
     "device.revoke_token": CHANGE_SCOPES["ota_device_revoke_token"],
     "release.import": CHANGE_SCOPES["ota_release_import"],
@@ -73,6 +77,10 @@ def _reason(value: str | None) -> str:
 
 def _normalize(action: str, payload: dict) -> dict:
     try:
+        if action in deployment_changes.PAYLOADS:
+            return (
+                deployment_changes.PAYLOADS[action].model_validate(payload).model_dump(mode="json")
+            )
         if action in release_changes.PAYLOADS:
             return release_changes.PAYLOADS[action].model_validate(payload).model_dump(mode="json")
         if action == "device.create":
@@ -146,6 +154,7 @@ def propose(
     payload: dict,
     trace_id: str,
     now: datetime,
+    settings: Settings | None = None,
 ) -> MCPChange:
     reason = _reason(reason)
     if principal.expires_at is not None and principal.expires_at <= now:
@@ -178,7 +187,24 @@ def propose(
         product=normalized.get("product", ""),
         device_id=normalized.get("device_id"),
     )
-    if action.startswith("release."):
+    if action.startswith("deployment."):
+        device, release, _ = deployment_changes.rows(db, action, normalized)
+        if (principal.device_ids is not None and device.id not in principal.device_ids) or (
+            principal.products is not None
+            and (
+                device.product not in principal.products
+                or release.product not in principal.products
+            )
+        ):
+            raise APIError(404, "not_found")
+        if previous is not None:
+            return previous
+        candidate.device_id, candidate.product = device.id, device.product
+        assert settings is not None
+        impact, precondition = deployment_changes.snapshot(db, action, normalized, settings, now)
+        normalized["_snapshot"] = impact
+        candidate.payload_json = normalized
+    elif action.startswith("release."):
         if action == "release.import":
             product = normalized["metadata"]["product"]
         else:
@@ -257,7 +283,11 @@ def get_owned(db: Session, principal: Principal, change_id: str, now: datetime) 
         release = release_changes.release_row(db, change.payload_json["release_id"])
         if principal.products is not None and release.product not in principal.products:
             raise APIError(404, "not_found")
-    if change.action == "device.revoke_token":
+    if change.action.startswith("deployment.") and change.payload_json:
+        _, release, _ = deployment_changes.rows(db, change.action, change.payload_json)
+        if principal.products is not None and release.product not in principal.products:
+            raise APIError(404, "not_found")
+    if change.action == "device.revoke_token" or change.action.startswith("deployment."):
         device = db.get(Device, change.device_id)
         if device is not None and (
             (principal.products is not None and device.product not in principal.products)
@@ -277,6 +307,7 @@ def decide(
     authorized: Callable[[MCPChange], bool],
     prepared: PreparedRelease | None = None,
     preparation_error: str | None = None,
+    settings: Settings | None = None,
 ) -> MCPChange:
     """Return terminal failures for the caller to commit before reporting an error."""
     change = db.get(MCPChange, change_id, populate_existing=True)
@@ -293,6 +324,21 @@ def decide(
         status, error = "stale", "stale_change"
     elif not approve:
         status = "rejected"
+    elif change.action.startswith("deployment."):
+        assert settings is not None
+        try:
+            payload = {
+                key: value
+                for key, value in (change.payload_json or {}).items()
+                if key != "_snapshot"
+            }
+            payload = _normalize(change.action, payload)
+            _, precondition = deployment_changes.snapshot(db, change.action, payload, settings, now)
+            if precondition != change.precondition_hash:
+                status, error = "stale", "stale_change"
+        except APIError as exc:
+            status = "stale"
+            error = exc.code if exc.code == "active_deployment_exists" else "stale_change"
     elif change.action.startswith("release."):
         payload = {
             key: value for key, value in (change.payload_json or {}).items() if key != "_snapshot"
@@ -336,7 +382,10 @@ def decide(
         db.refresh(change)
         return change
     if status == "applied":
-        if change.action.startswith("release."):
+        if change.action.startswith("deployment."):
+            assert settings is not None
+            _apply_deployment(db, change, actor, now, settings)
+        elif change.action.startswith("release."):
             _apply_release(db, change, actor, now, prepared)
         elif change.action == "device.create":
             body = DeviceCreate.model_validate(change.payload_json)
@@ -345,7 +394,7 @@ def decide(
         elif change.action == "device.revoke_token":
             assert device is not None
             device.token_digest = None
-        if not change.action.startswith("release."):
+        if not change.action.startswith(("release.", "deployment.")):
             assert device is not None
             change.result_json = {"id": device.id, "credentials_active": False}
             _audit(
@@ -373,12 +422,8 @@ def decide(
     return change
 
 
-def _apply_release(
-    db: Session, change: MCPChange, actor: Actor, now: datetime, prepared: PreparedRelease | None
-) -> None:
-    assert change.payload_json is not None
-    payload = change.payload_json
-    linkage = {
+def _audit_context(change: MCPChange, actor: Actor) -> dict:
+    return {
         "change_id": change.id,
         "principal_key": change.principal_key,
         "subject": change.subject,
@@ -388,6 +433,14 @@ def _apply_release(
         "approver": actor.name,
         "action": change.action,
     }
+
+
+def _apply_release(
+    db: Session, change: MCPChange, actor: Actor, now: datetime, prepared: PreparedRelease | None
+) -> None:
+    assert change.payload_json is not None
+    payload = change.payload_json
+    linkage = _audit_context(change, actor)
     if change.action == "release.import":
         assert prepared is not None
         change.result_json = upload.register_release(
@@ -416,3 +469,36 @@ def _apply_release(
             audit_context=linkage,
         )
         change.result_json = {"id": payload["release_id"], "state": "withdrawn"}
+
+
+def _apply_deployment(
+    db: Session, change: MCPChange, actor: Actor, now: datetime, settings: Settings
+) -> None:
+    assert change.payload_json is not None
+    payload = change.payload_json
+    linkage = _audit_context(change, actor)
+    if change.action == "deployment.create":
+        result = deployments.create_deployment(
+            db,
+            actor,
+            _UUID4.validate_python(payload["device_id"]),
+            _UUID4.validate_python(payload["release_id"]),
+            settings.firmware_dir,
+            now,
+            audit_context=linkage,
+        )
+    elif change.action == "deployment.cancel":
+        result = deployments.cancel_deployment(
+            db, actor, payload["deployment_id"], change.reason or "", now, audit_context=linkage
+        )
+    else:
+        result = deployments.retry_deployment(
+            db,
+            actor,
+            payload["deployment_id"],
+            change.reason or "",
+            settings,
+            now,
+            audit_context=linkage,
+        )
+    change.result_json = result.model_dump(mode="json", exclude={"reason"})

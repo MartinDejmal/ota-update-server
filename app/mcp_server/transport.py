@@ -36,12 +36,26 @@ _DESCRIPTIONS = {
     "ota_releases_list": "List visible releases filtered by product, hardware revision and state, with build, size and file availability; uses bounded cursor pages.",
     "ota_release_get": "Read release compatibility, version, build, SHA-256, size, notes, file availability and separately recorded integrity status. Does not hash firmware during the call.",
     "ota_deployments_list": "List visible deployment assignments and their control and result states with device, release and state filters; uses bounded cursor pages.",
+    "ota_deployment_check": "Check one device and release without making changes. MCP additionally requires active credentials and a known OTA slot size. A successful check does not reserve the device.",
+    "ota_deployment_create": "Propose one assignment for web approval. Applied means assigned, not installed. Follow ota_deployment_get and ota_device_history for confirmation.",
+    "ota_deployment_cancel": "Propose stopping future offers. Cancellation cannot stop firmware already downloaded. Requires web approval.",
+    "ota_deployment_retry": "Only on an explicit operator request, propose one new retry generation using the last observed generation. Requires web approval. Never retry automatically.",
     "ota_deployment_get": "Observe one visible deployment's control state, result, retry generation and restrictions, confirmation and timeout_due at observed_at. Does not expire attempts or prove installation from a download.",
 }
 _SAFE_CODES = frozenset(
     {
         "not_found",
         "release_exists",
+        "active_deployment_exists",
+        "incompatible",
+        "already_running",
+        "attempt_active",
+        "retry_not_required",
+        "deployment_inactive",
+        "deployment_completed",
+        "stale_change",
+        "credentials_inactive",
+        "ota_slot_size_unknown",
         "release_unavailable",
         "firmware_too_large",
         "invalid_cursor",
@@ -124,7 +138,13 @@ def build_transport(state: Any) -> tuple[ASGIApp, AbstractAsyncContextManager[No
                     annotations=types.ToolAnnotations(
                         read_only_hint=name not in changes.ACTIONS,
                         destructive_hint=name
-                        in {"ota_device_revoke_token", "ota_release_withdraw"},
+                        in {
+                            "ota_device_revoke_token",
+                            "ota_release_withdraw",
+                            "ota_deployment_cancel",
+                            "ota_deployment_retry",
+                            "ota_deployment_create",
+                        },
                         idempotent_hint=True,
                         open_world_hint=False,
                     ),

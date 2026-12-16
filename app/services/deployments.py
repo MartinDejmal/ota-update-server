@@ -173,6 +173,7 @@ def create_deployment(
     release_id: UUID4,
     directory: Path,
     now: datetime,
+    audit_context: dict | None = None,
 ) -> DeploymentResponse:
     device, release, decision = assignment_check(db, device_id, release_id, directory)
     if decision is not None:
@@ -188,7 +189,7 @@ def create_deployment(
         action="deployment.create",
         object_type="deployment",
         object_id=deployment.id,
-        change={"device_id": device.id, "release_id": release.id},
+        change={"device_id": device.id, "release_id": release.id, **(audit_context or {})},
     )
     audit.received_at = now
     return deployment_response(deployment)
@@ -201,6 +202,7 @@ def retry_deployment(
     reason: str,
     settings: Settings,
     now: datetime,
+    audit_context: dict | None = None,
 ) -> DeploymentResponse:
     if not reason.strip():
         raise APIError(422, "reason_required")
@@ -222,7 +224,11 @@ def retry_deployment(
         object_type="deployment",
         object_id=deployment.id,
         reason=reason.strip(),
-        change={"retry_generation": deployment.retry_generation, "previous_block": block},
+        change={
+            "retry_generation": deployment.retry_generation,
+            "previous_block": block,
+            **(audit_context or {}),
+        },
     )
     audit.received_at = now
     return deployment_response(deployment)
@@ -234,6 +240,7 @@ def cancel_deployment(
     deployment_id: UUID4 | str,
     reason: str,
     now: datetime,
+    audit_context: dict | None = None,
 ) -> DeploymentResponse:
     deployment = get_deployment(db, deployment_id)
     if deployment.control_state == "completed":
@@ -249,7 +256,7 @@ def cancel_deployment(
             object_type="deployment",
             object_id=deployment.id,
             reason=reason,
-            change={"control_state": "cancelled"},
+            change={"control_state": "cancelled", **(audit_context or {})},
         )
         audit.received_at = now
     return deployment_response(deployment)

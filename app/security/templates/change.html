@@ -21,6 +21,12 @@
 <p>Vytvoří stanici bez aktivních přihlašovacích údajů. Po schválení správce aktivuje přístup rotací tokenu na detailu stanice.</p>
 {% elif change.action == 'device.revoke_token' %}
 <p>Zneplatní token uvedené stanice a znemožní jí další přihlášení. Historie a přiřazení zůstanou zachovány.</p>
+{% elif change.action == 'deployment.create' %}
+<p>Přiřadí jedno vydání jedné stanici. Stanice může dostat nabídku při příštím kontaktu. Instalaci potvrdí až zařízení po restartu.</p>
+{% elif change.action == 'deployment.cancel' %}
+<p>Zastaví další nabídky pro toto nasazení. Již stažený obraz může stanice nainstalovat nebo už může běžet.</p>
+{% elif change.action == 'deployment.retry' %}
+<p>Povolí další generaci pokusů. Může tím skončit čekání na automatické opakování. Přenos zahájí až stanice.</p>
 {% elif change.action == 'release.import' %}
 <p>Založí nové vydání z artefaktu v důvěryhodném inboxu. Nevytvoří přiřazení ani nezahájí distribuci. Podpis obrazu ověřuje až stanice.</p>
 {% if impact %}<dl><dt>Zdroj artefaktu</dt><dd>Inbox: {{ import_source }}; artifact_id: {{ impact.get('artifact_id', '') }}</dd></dl>{% endif %}
@@ -29,10 +35,22 @@
 {% elif change.action == 'release.withdraw' %}
 <p>Stáhne vydání z budoucí distribuce. Soubor a historie zůstanou zachovány. Firmware na stanicích se nevrátí zpět a již převzatý obraz může být dokončen.</p>
 {% endif %}
-{% if impact %}<dl>{% for key,value in impact.items() %}<dt>{{ key }}</dt><dd>{% if key == 'active_deployment_ids' %}<ul>{% for identifier in value %}<li>{{ identifier }}</li>{% endfor %}</ul>{% elif key == 'notes' %}<pre>{{ value }}</pre>{% else %}{{ value }}{% endif %}</dd>{% endfor %}</dl>
+{% if impact and change.action.startswith('deployment.') %}
+<dl>
+{% for key,label in [('device_id','ID stanice'),('release_id','ID vydání'),('deployment_id','ID nasazení'),('product','Produkt'),('hardware_revision','Revize hardwaru'),('chip','Čip'),('ota_layout','Rozložení OTA'),('signing_profile','Podpisový profil'),('current_build','Poslední hlášený build'),('current_sha256','Hlášený SHA-256'),('target_build','Cílový build'),('target_sha256','Cílový SHA-256'),('size','Velikost obrazu v bajtech'),('ota_slot_size','Kapacita slotu v bajtech'),('control_state','Stav nasazení při návrhu'),('result_state','Výsledek při návrhu'),('retry_generation','Generace při návrhu'),('expected_generation','Požadovaná výchozí generace'),('retry_block','Důvod blokace'),('next_retry_at','Další automatický pokus od')] %}
+{% if key in impact %}<dt>{{ label }}</dt><dd>{{ impact[key] if impact[key] is not none else '—' }}</dd>{% endif %}
+{% endfor %}
+{% if change.action == 'deployment.create' %}
+<dt>Stav při návrhu</dt><dd>Kompatibilní, přístup stanice aktivní, bez aktivního přiřazení</dd>
+{% endif %}
+</dl>
+{% elif impact %}<dl>{% for key,value in impact.items() %}<dt>{{ key }}</dt><dd>{% if key == 'active_deployment_ids' %}<ul>{% for identifier in value %}<li>{{ identifier }}</li>{% endfor %}</ul>{% elif key == 'notes' %}<pre>{{ value }}</pre>{% else %}{{ value }}{% endif %}</dd>{% endfor %}</dl>
 {% else %}<p>Podrobnosti návrhu byly odstraněny.</p>{% endif %}
 {% if change.result_json and change.result_json.get('id') %}
-{% if change.action.startswith('release.') %}
+{% if change.action.startswith('deployment.') %}
+<p><a href="/admin/deployments?deployment_id={{ change.result_json.id }}">Nasazení {{ change.result_json.id }}</a> · <a href="/admin/devices/{{ change.result_json.device_id }}?deployment_id={{ change.result_json.id }}#history">Historie stanice</a></p>
+<p>Výsledek při schválení {{ change.result_json.result_state }} · generace {{ change.result_json.retry_generation }}</p>
+{% elif change.action.startswith('release.') %}
 <p><a href="/admin/releases/{{ change.result_json['id'] }}">Výsledné vydání: {{ change.result_json['id'] }}</a></p>
 {% else %}
 <p><a href="/admin/devices/{{ change.result_json['id'] }}">Výsledná stanice: {{ change.result_json['id'] }}</a></p>

@@ -31,7 +31,7 @@ def snapshot(database):
 
 def test_catalog_and_strict_inputs(station):
     _, _, _, device_id, release_id = station
-    assert len(TOOLS) == 8
+    assert len(TOOLS) == 9
     assert call(station, "ota_device_get", {"device_id": device_id})["credentials_active"]
     release = call(station, "ota_release_get", {"release_id": release_id})
     assert release["availability"] == "available"
@@ -148,6 +148,8 @@ def test_sql_visibility_and_cross_links(station):
     for name, args in (
         ("ota_device_get", {"device_id": hidden_device_id}),
         ("ota_release_get", {"release_id": hidden_release_id}),
+        ("ota_deployment_check", {"device_id": hidden_device_id, "release_id": release_id}),
+        ("ota_deployment_check", {"device_id": device_id, "release_id": hidden_release_id}),
         ("ota_deployment_get", {"deployment_id": deployment_id}),
         ("ota_device_history", {"device_id": device_id, "release_id": hidden_release_id}),
     ):
@@ -216,6 +218,7 @@ def test_expired_attempt_reads_never_write(station):
     assert detail["timeout_due"] is True
     assert detail["retry_block"] == "attempt_active"
     for name, args in (
+        ("ota_deployment_check", {"device_id": device_id, "release_id": release_id}),
         ("ota_overview", {}),
         ("ota_devices_list", {}),
         ("ota_releases_list", {}),
