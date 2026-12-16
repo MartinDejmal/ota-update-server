@@ -554,3 +554,32 @@ def test_web_and_approved_assignment_race(deployment_pilot):
     status = value(call("ota_change_get", {"change_id": pending["change_id"]}))
     assert status["status"] == ("applied" if approved.is_success else "stale")
     assert len(value(call("ota_deployments_list", {"state": "active"}))["items"]) == 1
+
+
+def test_full_catalog_fits_gateway_budget(releases):
+    from app.errors import MCP_RESPONSE_LIMIT
+    from app.mcp_server import changes, reads
+    from app.mcp_server.context import PROPOSE_SCOPES
+
+    _, _, call, settings, _, _, _ = releases
+    scopes = sorted(PROPOSE_SCOPES)
+    settings.mcp_policy_file.write_text(
+        json.dumps(
+            {
+                "clients": {
+                    "cli": {
+                        "subjects": ["owner"],
+                        "scopes": scopes,
+                        "products": "*",
+                        "device_ids": "*",
+                    }
+                }
+            }
+        )
+    )
+    response = call(scopes=scopes)
+    assert response.status_code == 200, response.text[:150]
+    tools = response.json()["result"]["tools"]
+    assert {t["name"] for t in tools} == reads.TOOLS.keys() | changes.TOOLS.keys()
+    assert len(response.content) <= MCP_RESPONSE_LIMIT
+    print(f"tools/list: {len(tools)} tools, {len(response.content)} bytes")

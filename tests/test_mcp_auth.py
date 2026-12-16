@@ -346,3 +346,47 @@ def test_default_off_and_invalid_policy(settings):
     settings.mcp_policy_file.write_text('{"clients":{"pilot":{"subjects":["operator"]}}}')
     with pytest.raises(ValueError, match="policy"):
         Auth(settings)
+
+
+def test_mcp_preflight_checks_keys_without_touching_data(
+    settings, signing_key, monkeypatch, tmp_path
+):
+    from app.mcp_server import preflight
+
+    settings.public_base_url = "https://devices.test"
+    settings.data_dir = tmp_path / "unused"
+    response = jwks(signing_key)
+
+    async def run():
+        auth = await mock_auth(settings, lambda _: httpx.Response(200, json=response))
+        monkeypatch.setattr(preflight, "Auth", lambda _: auth)
+        await preflight.check(settings)
+
+    asyncio.run(run())
+    response["keys"] = []
+    with pytest.raises(ValueError):
+        asyncio.run(run())
+    assert not settings.data_dir.exists()
+
+
+@pytest.mark.parametrize("mode", ["off", "read", "propose"])
+def test_mcp_preflight_requires_enabled_separate_host(settings, mode):
+    from app.mcp_server.preflight import check
+
+    settings.mcp_mode = mode
+    with pytest.raises(ValueError):
+        asyncio.run(check(settings))
+
+
+def test_preflight_sanitizes_invalid_policy(settings, monkeypatch, capsys):
+    from app.mcp_server import preflight
+
+    settings.public_base_url = "https://devices.test"
+    settings.mcp_policy_file.write_text(
+        '{"clients":{"secret-canary":{"subjects":["a"],"scopes":["ota:typo"],"device_ids":"*","products":"*"}}}'
+    )
+    monkeypatch.setattr(preflight, "Settings", lambda: settings)
+    with pytest.raises(SystemExit, match="preflight failed") as error:
+        preflight.run()
+    output = capsys.readouterr()
+    assert "secret-canary" not in str(error.value) + output.out + output.err

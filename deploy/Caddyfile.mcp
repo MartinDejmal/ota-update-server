@@ -1,0 +1,24 @@
+https://{$MCP_DOMAIN} {
+	route {
+		# Use actual peer addresses, never client-supplied forwarding headers.
+		@outside not remote_ip {$MCP_MANAGEMENT_CIDRS}
+		respond @outside 404
+		# Match the original URI too: encoded/normalized aliases are not endpoints.
+		@resource {
+			path /mcp /.well-known/oauth-protected-resource/mcp
+			expression `{http.request.orig_uri}.matches('^(/mcp|/\\.well-known/oauth-protected-resource/mcp)(\\?.*)?$')`
+		}
+		handle @resource {
+			reverse_proxy {$OTA_UPSTREAM:ota-server:8000} {
+				header_up -Forwarded
+				header_up -Accept-Encoding
+				transport http {
+					compression off
+				}
+			}
+		}
+		handle {
+			respond 404
+		}
+	}
+}

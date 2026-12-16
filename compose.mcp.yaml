@@ -1,0 +1,23 @@
+# Explicit opt-in; use after compose.yaml and compose.caddy.yaml.
+services:
+  ota-server:
+    environment:
+      MCP_MODE: ${MCP_MODE:-off}
+      MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:?Set the exact private HTTPS /mcp URL}
+      MCP_ISSUER: ${MCP_ISSUER:?Set the trusted OAuth issuer}
+      MCP_JWKS_URL: ${MCP_JWKS_URL:?Set the trusted HTTPS JWKS URL}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      MCP_POLICY_FILE: /mcp-config/policy.json
+    volumes:
+      - ${MCP_CONFIG_DIR:?Set the policy directory}:/mcp-config:ro
+    networks:
+      # Explicit outbound DNS/HTTPS for the configured external issuer/JWKS.
+      mcp-egress:
+  caddy:
+    environment:
+      MCP_DOMAIN: ${MCP_DOMAIN:?Set the private management DNS hostname}
+      MCP_MANAGEMENT_CIDRS: ${MCP_MANAGEMENT_CIDRS:?Set management/VPN peer CIDRs separated by spaces}
+    volumes:
+      - ./deploy/Caddyfile.mcp:/etc/caddy/optional/mcp.caddy:ro
+networks:
+  mcp-egress:

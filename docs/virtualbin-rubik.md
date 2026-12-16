@@ -1,5 +1,7 @@
 # Soptík · OTA server na virtualbin a RUBIKu
 
+Tento postup připíná původní verzi bez MCP. Pro upgrade na schéma `0006_mcp_changes` a privátní MCP použij [provozní postup etapy F](mcp-operations.md).
+
 Zadání pro InfraOps. Nasazuj jednu instanci Docker Compose, jeden worker.
 Výchozí revize po PR #35 je `d7d45be8e4e387d5d0ae5397e54e60cfcca1b3ea`,
 schéma `0005_maintenance`. Pracuj v samostatném projektu `ota-prod`.

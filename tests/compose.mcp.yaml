@@ -1,0 +1,104 @@
+services:
+  ota-server:
+    restart: "no"
+    environment:
+      MCP_POLICY_FILE: /probe/policy.json
+      MCP_INBOX_DIR: /inbox
+      SSL_CERT_FILE: /probe/ca.crt
+      MCP_PROBE_CA: /probe/ca.crt
+      MCP_PROBE_STATE: /probe/state.json
+      MCP_PROBE_OTA_URL: https://ota.localhost
+      CHECKIN_RATE_LIMIT: "10000"
+      REQUEST_RATE_LIMIT: "10000"
+    volumes: !override
+      - ota-data:/data
+      - probe:/probe:ro
+      - inbox:/inbox:ro
+      - ./tests/mcp_probe.py:/tmp/mcp_probe.py:ro
+      - ./tests/mcp_migration_probe.py:/tmp/mcp_migration_probe.py:ro
+      - ./tests/firmware_fixture.py:/tmp/firmware_fixture.py:ro
+  probe:
+    extends:
+      service: ota-server
+    image: ${COMPOSE_PROJECT_NAME}-ota-server
+    environment:
+      PUBLIC_BASE_URL: https://ota.localhost
+      DATA_DIR: /data
+      MCP_MODE: ${MCP_MODE:-off}
+      MCP_RESOURCE_URL: https://mcp.localhost/mcp
+      MCP_ISSUER: https://issuer.localhost
+      MCP_JWKS_URL: https://issuer.localhost/jwks.json
+      MCP_ALLOWED_ORIGINS: https://mcp.localhost
+    healthcheck:
+      disable: true
+    networks: !override
+      backend: {}
+    volumes: !override
+      - ota-data:/data
+      - probe:/probe
+      - inbox:/inbox
+      - ./tests/mcp_probe.py:/tmp/mcp_probe.py:ro
+      - ./tests/firmware_fixture.py:/tmp/firmware_fixture.py:ro
+  outsider:
+    extends:
+      service: probe
+    networks: !override
+      mcp-egress: {}
+  caddy:
+    restart: "no"
+    ports: !reset []
+    networks:
+      mcp-egress:
+        aliases: [mcp.localhost]
+      backend:
+        aliases: [ota.localhost, mcp.localhost, issuer.localhost]
+    volumes:
+      - probe:/probe:ro
+      - ./tests/Caddyfile.issuer:/etc/caddy/optional/issuer.caddy:ro
+  issuer:
+    image: ${COMPOSE_PROJECT_NAME}-ota-server
+    entrypoint: [python, -m, http.server, "8080", --directory, /probe/public]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - probe:/probe:ro
+    networks: [backend]
+  archive:
+    image: ${COMPOSE_PROJECT_NAME}-ota-server
+    network_mode: none
+    environment:
+      PUBLIC_BASE_URL: https://ota.localhost
+      DATA_DIR: /source
+    volumes:
+      - ota-data:/source:ro
+      - backup:/data
+  restore:
+    image: ${COMPOSE_PROJECT_NAME}-ota-server
+    network_mode: none
+    environment:
+      PUBLIC_BASE_URL: https://ota.localhost
+      MCP_PROBE_STATE: /probe/state.json
+    volumes:
+      - recovered:/data
+      - backup:/backup:ro
+      - probe:/probe:ro
+      - ./tests/mcp_probe.py:/tmp/mcp_probe.py:ro
+      - ./tests/firmware_fixture.py:/tmp/firmware_fixture.py:ro
+networks:
+  backend:
+    ipam:
+      config: !override
+        - subnet: ${OTA_BACKEND_SUBNET}
+          # Keep dynamic issuer/probe addresses away from the static proxy/app.
+          ip_range: 172.29.106.8/29
+  default:
+    internal: true
+  mcp-egress:
+    internal: true
+volumes:
+  probe:
+  inbox:
+  backup:
+  recovered:

@@ -26,3 +26,4 @@ jobs:
           sed -i 's|image: caddy:|image: public.ecr.aws/docker/library/caddy:|' compose.caddy.yaml
       - run: bash tests/smoke-compose.sh
       - run: bash tests/smoke-operations.sh
+      - run: bash tests/smoke-mcp.sh

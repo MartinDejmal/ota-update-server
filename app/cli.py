@@ -17,6 +17,7 @@ def main() -> None:
     database = commands.add_parser("db")
     database.add_subparsers(dest="action", required=True).add_parser("upgrade")
     commands.add_parser("expire-attempts")
+    commands.add_parser("mcp-preflight")
     serve = commands.add_parser("serve")
     serve.add_argument("--host", default="0.0.0.0")
     serve.add_argument("--port", type=int, default=8000)
@@ -46,6 +47,11 @@ def main() -> None:
                     raise SystemExit(1)
         except (URLError, OSError):
             raise SystemExit(1) from None
+        return
+    if args.command == "mcp-preflight":
+        from app.mcp_server.preflight import run
+
+        run()
         return
     settings = Settings()
     if args.command == "maintenance":

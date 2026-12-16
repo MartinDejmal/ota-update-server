@@ -1,6 +1,9 @@
 {
 	admin off
 	auto_https disable_redirects
+	servers {
+		strict_sni_host on
+	}
 	# Application access logs are allowlisted. Proxy errors can contain raw
 	# request URIs and headers, so do not record request/error dumps here.
 	log default {
@@ -9,6 +12,10 @@
 }
 
 https://{$OTA_DOMAIN} {
+	# Never forward MCP or resource discovery from the public OTA hostname.
+	# Caddy decodes and cleans paths before matching; ignore case as well.
+	@management path_regexp management (?i)^/(mcp([/;.]|$)|\.well-known/oauth-protected-resource([/;.]|$))
+	respond @management 404
 	reverse_proxy {$OTA_UPSTREAM:ota-server:8000} {
 		header_up -Forwarded
 		header_up -Accept-Encoding
@@ -17,3 +24,6 @@ https://{$OTA_DOMAIN} {
 		}
 	}
 }
+
+# Empty unless the explicit MCP overlay mounts a private site here.
+import /etc/caddy/optional/*.caddy

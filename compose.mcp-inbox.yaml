@@ -1,0 +1,7 @@
+# Optional completed-artifact inbox; append after compose.mcp.yaml.
+services:
+  ota-server:
+    environment:
+      MCP_INBOX_DIR: /inbox
+    volumes:
+      - ${MCP_INBOX_DIR:?Set the completed artifact directory}:/inbox:ro
