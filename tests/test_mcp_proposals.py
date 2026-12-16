@@ -1,5 +1,6 @@
 """Exercise signed agent requests and browser decisions against one database."""
 
+import hashlib
 import json
 import re
 import time
@@ -11,11 +12,12 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
+from firmware_fixture import image_bytes
 from sqlalchemy import select
 
 from app.config import Settings
 from app.db import Database
-from app.db.models import AdminAudit, Device, MCPChange
+from app.db.models import AdminAudit, Deployment, Device, MCPChange, Release
 from app.main import create_app
 from app.security.admin_commands import create_admin
 
@@ -214,3 +216,137 @@ def test_mode_switch_invalidates_pending(pilot, mode):
     with db.session() as session:
         assert session.get(MCPChange, change["change_id"]).error_code == "mcp_disabled"
         assert not session.scalar(select(Device))
+
+
+RELEASE_SCOPES = ["ota:releases:" + scope for scope in ("read", "import", "edit", "withdraw")]
+
+
+@pytest.fixture
+def releases(pilot, monkeypatch, tmp_path):
+    client, db, rpc, settings, _ = pilot
+    path = tmp_path / "inbox"
+    path.mkdir()
+    settings.mcp_inbox_dir = path
+    monkeypatch.setattr(
+        "app.firmware.inbox._trusted_readonly", lambda directory, descriptor=None: directory == path
+    )
+
+    def policy(products="*", devices="*"):
+        settings.mcp_policy_file.write_text(
+            json.dumps(
+                {
+                    "clients": {
+                        "cli": {
+                            "subjects": ["owner"],
+                            "scopes": RELEASE_SCOPES,
+                            "products": products,
+                            "device_ids": devices,
+                        }
+                    }
+                }
+            )
+        )
+
+    policy()
+    data = image_bytes()
+    body = {
+        "request_id": str(uuid4()),
+        "reason": "CI pilot",
+        "artifact_id": str(uuid4()),
+        "expected_size": len(data),
+        "expected_sha256": hashlib.sha256(data).hexdigest(),
+        "metadata": {
+            "product": "sen66",
+            "hardware_revision": "v1",
+            "chip": "esp32",
+            "ota_layout": "ab",
+            "signing_profile": "test",
+            "build": 1,
+            "version": "1.0",
+        },
+    }
+    source = path / (body["artifact_id"] + ".bin")
+    source.write_bytes(data)
+
+    def call(name=None, args=None, scopes=RELEASE_SCOPES):
+        return rpc(name, args, scopes=scopes)
+
+    return client, db, call, settings, policy, body, source
+
+
+def test_release_catalog_enforces_inbox_policy_and_scopes(releases):
+    _client, db, call, settings, policy, body, _source = releases
+    tool = "ota_release_import"
+
+    def names(scopes=RELEASE_SCOPES):
+        return {t["name"] for t in call(scopes=scopes).json()["result"]["tools"]}
+
+    assert {tool, "ota_change_get", "ota_release_set_notes", "ota_release_withdraw"} <= names()
+    assert "ota_change_get" not in names(RELEASE_SCOPES[1:])
+    assert call(tool, body, RELEASE_SCOPES[1:]).status_code == 403
+    policy(["other"])
+    assert "ota_release_withdraw" not in names()
+    assert call("ota_release_withdraw", {}).status_code == 403
+    assert call(tool, body).json()["result"]["isError"]
+    policy(devices=[])
+    assert "ota_release_withdraw" not in names()
+    for extra in [
+        {"path": "file.bin"},
+        {"url": "https://ota.test"},
+        {"base64": "AA=="},
+        {"artifact_id": "../file"},
+        {"expected_sha256": "x"},
+        {"expected_size": settings.max_firmware_bytes + 1},
+        {"metadata": body["metadata"] | {"file": "a.bin"}},
+    ]:
+        assert call(tool, body | extra).json()["result"]["isError"]
+    settings.mcp_inbox_dir = None
+    assert tool not in names()
+    assert call(tool, body).json()["result"]["structuredContent"]["code"] == "unavailable"
+    with db.session() as session:
+        assert not session.scalar(select(MCPChange))
+
+
+def test_release_proposals_via_mcp_and_web(releases, caplog):
+    client, db, call, settings, policy, body, source = releases
+    created = value(call("ota_release_import", body))
+    assert created["impact"]["sha256"] == body["expected_sha256"]
+    assert created["impact"]["artifact_id"] == body["artifact_id"]
+    assert created["status"] == "pending"
+    with db.session() as session:
+        assert not session.scalar(select(Release))
+    assert approve(client, created["change_id"]).json()["status"] == "applied"
+    source.unlink()
+    applied = value(call("ota_change_get", {"change_id": created["change_id"]}))
+    identifier = applied["result"]["id"]
+    assert value(call("ota_release_import", body)) == applied
+    target = {"release_id": identifier, "reason": "review"}
+    notes = "internal pilot notes"
+    for tool, extra in [("ota_release_set_notes", {"notes": notes}), ("ota_release_withdraw", {})]:
+        change = value(call(tool, target | extra | {"request_id": str(uuid4())}))
+        assert change["impact"]["release_id"] == identifier
+        if not extra:
+            assert change["impact"]["active_deployment_count"] == 0
+            policy(["sen66"])
+            assert call("ota_change_get", {"change_id": change["change_id"]}).json()["result"][
+                "isError"
+            ]
+            policy()
+        response = client.post(
+            f"/api/v1/admin/changes/{change['change_id']}/approve",
+            json={},
+            headers={"X-CSRF-Token": client.cookies.get("__Host-ota_csrf")},
+        )
+        assert response.json()["status"] == "applied"
+        assert (
+            value(call("ota_change_get", {"change_id": change["change_id"]}))["result"]["id"]
+            == identifier
+        )
+    with db.session() as session:
+        release = session.get(Release, identifier)
+        assert release.notes == notes and release.state == "withdrawn"
+        assert (settings.firmware_dir / release.storage_key).read_bytes() == image_bytes()
+        assert not session.scalar(select(Deployment))
+    again = call("ota_release_withdraw", target | {"request_id": str(uuid4())})
+    assert again.json()["result"]["structuredContent"]["code"] == "release_unavailable"
+    assert notes not in caplog.text

@@ -36,7 +36,12 @@ def prepare_release(
 
 
 def register_release(
-    db: Session, prepared: PreparedRelease, *, actor: Actor, now: datetime
+    db: Session,
+    prepared: PreparedRelease,
+    *,
+    actor: Actor,
+    now: datetime,
+    audit_context: dict | None = None,
 ) -> dict:
     """Register a published artifact and its audit without committing the caller's transaction."""
     metadata = prepared.metadata
@@ -65,6 +70,7 @@ def register_release(
             "product": release.product,
             "sha256": prepared.sha256,
             "size": prepared.size,
+            **(audit_context or {}),
         },
     )
     audit.received_at = now

@@ -21,17 +21,28 @@
 <p>Vytvoří stanici bez aktivních přihlašovacích údajů. Po schválení správce aktivuje přístup rotací tokenu na detailu stanice.</p>
 {% elif change.action == 'device.revoke_token' %}
 <p>Zneplatní token uvedené stanice a znemožní jí další přihlášení. Historie a přiřazení zůstanou zachovány.</p>
+{% elif change.action == 'release.import' %}
+<p>Založí nové vydání z artefaktu v důvěryhodném inboxu. Nevytvoří přiřazení ani nezahájí distribuci. Podpis obrazu ověřuje až stanice.</p>
+{% if impact %}<dl><dt>Zdroj artefaktu</dt><dd>Inbox: {{ import_source }}; artifact_id: {{ impact.get('artifact_id', '') }}</dd></dl>{% endif %}
+{% elif change.action == 'release.set_notes' %}
+<p>Nahradí pouze poznámky uvedeného vydání následujícím textem.</p>
+{% elif change.action == 'release.withdraw' %}
+<p>Stáhne vydání z budoucí distribuce. Soubor a historie zůstanou zachovány. Firmware na stanicích se nevrátí zpět a již převzatý obraz může být dokončen.</p>
 {% endif %}
-{% if impact %}<dl>{% for key,value in impact.items() %}<dt>{{ key }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+{% if impact %}<dl>{% for key,value in impact.items() %}<dt>{{ key }}</dt><dd>{% if key == 'active_deployment_ids' %}<ul>{% for identifier in value %}<li>{{ identifier }}</li>{% endfor %}</ul>{% elif key == 'notes' %}<pre>{{ value }}</pre>{% else %}{{ value }}{% endif %}</dd>{% endfor %}</dl>
 {% else %}<p>Podrobnosti návrhu byly odstraněny.</p>{% endif %}
 {% if change.result_json and change.result_json.get('id') %}
+{% if change.action.startswith('release.') %}
+<p><a href="/admin/releases/{{ change.result_json['id'] }}">Výsledné vydání: {{ change.result_json['id'] }}</a></p>
+{% else %}
 <p><a href="/admin/devices/{{ change.result_json['id'] }}">Výsledná stanice: {{ change.result_json['id'] }}</a></p>
+{% endif %}
 {% endif %}
 {% if status == 'pending' %}
 <form id="change-decision" data-change-id="{{ change.id }}">
 <label>Důvod rozhodnutí (povinný při zamítnutí)<textarea name="reason" maxlength="256"></textarea></label>
-<button type="submit" value="approve">Schválit změnu</button>
-<button type="submit" value="reject">Zamítnout změnu</button>
+<button disabled type="submit" value="approve">Schválit změnu</button>
+<button disabled type="submit" value="reject">Zamítnout změnu</button>
 </form>
 {% endif %}
 {% endblock %}

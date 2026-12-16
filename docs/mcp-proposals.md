@@ -3,7 +3,8 @@
 [Etapa C](https://github.com/MartinDejmal/ota-update-server/issues/41) přidává
 k [čtecím nástrojům](mcp-read.md) dva návrhy a dotaz na stav. O provedení
 rozhoduje správce ve webové administraci. MCP nemá nástroj pro schválení,
-zamítnutí ani vydání tokenu.
+zamítnutí ani vydání tokenu. Stejný mechanismus používají také
+[návrhy změn vydání firmwaru](mcp-releases.md).
 
 ## Upgrade a izolovaný pilot
 

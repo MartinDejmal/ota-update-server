@@ -7,10 +7,12 @@ from pydantic import UUID4, AwareDatetime, BaseModel, StringConstraints
 
 from app.db.models import MCPChange
 from app.errors import APIError
+from app.firmware import inbox
 from app.mcp_server.context import Principal, allowed
 from app.mcp_server.schemas import Model
-from app.schemas import DeviceCreate
+from app.schemas import Compatibility, DeviceCreate, Hash, Positive
 from app.services import changes, write_transaction
+from app.services.release_changes import ImportPayload, NotesPayload, WithdrawPayload
 
 
 class Proposal(Model):
@@ -24,6 +26,18 @@ class CreateDevice(Proposal, DeviceCreate):
 
 class RevokeDevice(Proposal):
     device_id: UUID4
+
+
+class ImportRelease(Proposal, ImportPayload):
+    pass
+
+
+class WithdrawRelease(Proposal, WithdrawPayload):
+    pass
+
+
+class EditNotes(Proposal, NotesPayload):
+    pass
 
 
 class GetChange(Model):
@@ -43,22 +57,65 @@ class DeviceResult(Model):
     credentials_active: Literal[False]
 
 
+class ReleaseImpact(Compatibility):
+    build: int
+    version: str
+    artifact_id: UUID4 | None = None
+    release_id: UUID4 | None = None
+    sha256: Hash
+    size: Positive
+    state: str | None = None
+    active_deployment_ids: list[UUID4] | None = None
+    active_deployment_count: int | None = None
+
+
+class Imported(Model):
+    id: UUID4
+    sha256: Hash
+    size: Positive
+
+
+class Edited(Model):
+    id: UUID4
+    notes_changed: bool
+
+
+class Withdrawn(Model):
+    id: UUID4
+    state: Literal["withdrawn"]
+
+
 class ChangeOutput(Model):
     change_id: UUID4
-    action: Literal["device.create", "device.revoke_token"]
+    action: Literal[
+        "device.create",
+        "device.revoke_token",
+        "release.import",
+        "release.set_notes",
+        "release.withdraw",
+    ]
     status: Literal["pending", "applied", "expired", "rejected", "stale", "failed"]
     expires_at: AwareDatetime
     review_url: str
-    impact: DeviceImpact | None
-    result: DeviceResult | None
+    impact: DeviceImpact | ReleaseImpact | None
+    result: DeviceResult | Imported | Edited | Withdrawn | None
     error_code: str | None
 
 
-ACTIONS = {"ota_device_create": "device.create", "ota_device_revoke_token": "device.revoke_token"}
+ACTIONS = {
+    "ota_release_import": "release.import",
+    "ota_release_set_notes": "release.set_notes",
+    "ota_release_withdraw": "release.withdraw",
+    "ota_device_create": "device.create",
+    "ota_device_revoke_token": "device.revoke_token",
+}
 TOOLS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "ota_device_create": (CreateDevice, ChangeOutput),
     "ota_device_revoke_token": (RevokeDevice, ChangeOutput),
     "ota_change_get": (GetChange, ChangeOutput),
+    "ota_release_import": (ImportRelease, ChangeOutput),
+    "ota_release_set_notes": (EditNotes, ChangeOutput),
+    "ota_release_withdraw": (WithdrawRelease, ChangeOutput),
 }
 
 
@@ -77,8 +134,14 @@ def authorized(change: MCPChange, state: Any) -> bool:
 
 def _response(change: MCPChange, now: datetime, base: str) -> dict:
     # Explicit projection: no digest, reason, raw payload or administrative notes.
-    impact = None
-    if change.payload_json:
+    impact: DeviceImpact | ReleaseImpact | None = None
+    if change.payload_json and change.action.startswith("release."):
+        preview = dict(change.payload_json["_snapshot"])
+        if "active_deployment_ids" in preview:
+            # The web detail shows the full set. Bound both copies of the MCP reply.
+            preview["active_deployment_ids"] = preview["active_deployment_ids"][:50]
+        impact = ReleaseImpact.model_validate(preview)
+    elif change.payload_json:
         snapshot = change.payload_json.get("_snapshot", change.payload_json)
         impact = DeviceImpact(
             name=snapshot["name"],
@@ -104,6 +167,11 @@ def _response(change: MCPChange, now: datetime, base: str) -> dict:
 def execute(name: str, arguments: dict, principal: Principal, state: Any, trace: str) -> dict:
     if state.settings.mcp_mode != "propose" or not allowed(name, principal, "propose"):
         raise APIError(403, "insufficient_scope")
+    if name == "ota_release_import":
+        if not inbox.available(state.settings):
+            raise APIError(503, "unavailable")
+        if arguments["expected_size"] > state.settings.max_firmware_bytes:
+            raise APIError(422, "firmware_too_large")
     base = state.settings.public_base_url
     if name == "ota_change_get":
         with state.database.session() as db:

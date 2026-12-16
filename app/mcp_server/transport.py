@@ -18,10 +18,14 @@ from starlette.requests import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.errors import MCP_REQUEST_LIMIT, APIError
+from app.firmware import inbox
 from app.mcp_server import changes, reads
 from app.mcp_server.context import Principal, allowed, principal_var, trace_var
 
 _DESCRIPTIONS = {
+    "ota_release_import": "Propose registering one trusted inbox build by UUID, SHA-256, byte size and metadata. No deployment. Requires web approval.",
+    "ota_release_set_notes": "Propose replacing only the notes of a visible firmware release. Web approval required.",
+    "ota_release_withdraw": "Propose stopping distribution without deleting the image or rolling back devices. Preview includes total and up to 50 active assignment IDs. Requires web approval.",
     "ota_device_create": "Propose a new inactive device. Requires separate administrator approval. Reuse request_id only for an identical retry. No token is issued.",
     "ota_device_revoke_token": "Propose revoking one station credential. A web administrator must approve before access is lost. Reuse request_id on retry.",
     "ota_change_get": "Read the status of your own proposal by change_id. Pending means no change has been applied.",
@@ -37,6 +41,9 @@ _DESCRIPTIONS = {
 _SAFE_CODES = frozenset(
     {
         "not_found",
+        "release_exists",
+        "release_unavailable",
+        "firmware_too_large",
         "invalid_cursor",
         "validation_error",
         "unavailable",
@@ -102,21 +109,27 @@ def build_transport(state: Any) -> tuple[ASGIApp, AbstractAsyncContextManager[No
         principal, _ = _identity(ctx)
         tools = []
         for name, (input_model, output_model) in registry.items():
-            if allowed(name, principal, mode):
-                tools.append(
-                    types.Tool(
-                        name=name,
-                        description=_DESCRIPTIONS[name],
-                        input_schema=input_model.model_json_schema(),
-                        output_schema=output_model.model_json_schema(),
-                        annotations=types.ToolAnnotations(
-                            read_only_hint=name not in changes.ACTIONS,
-                            destructive_hint=name == "ota_device_revoke_token",
-                            idempotent_hint=True,
-                            open_world_hint=False,
-                        ),
-                    )
+            if not allowed(name, principal, mode):
+                continue
+            if name == "ota_release_import" and not await anyio.to_thread.run_sync(
+                inbox.available, state.settings
+            ):
+                continue
+            tools.append(
+                types.Tool(
+                    name=name,
+                    description=_DESCRIPTIONS[name],
+                    input_schema=input_model.model_json_schema(),
+                    output_schema=output_model.model_json_schema(),
+                    annotations=types.ToolAnnotations(
+                        read_only_hint=name not in changes.ACTIONS,
+                        destructive_hint=name
+                        in {"ota_device_revoke_token", "ota_release_withdraw"},
+                        idempotent_hint=True,
+                        open_world_hint=False,
+                    ),
                 )
+            )
         return types.ListToolsResult(tools=tools)
 
     async def call_tool(

@@ -1,11 +1,13 @@
 """Human review of MCP proposals, with decisions behind the admin boundary."""
 
 import secrets
+from contextlib import ExitStack
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from pydantic import UUID4, BaseModel, ConfigDict, Field
 from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import Session
 
 from app.db.models import AdminSession, MCPChange
 from app.errors import APIError
@@ -14,6 +16,7 @@ from app.security.admin import COOKIE, admin_actor, digest, protected_admin_rout
 from app.security.pages import render
 from app.services import write_transaction
 from app.services.changes import decide, effective_status
+from app.services.upload import PreparedRelease
 
 
 class Decision(BaseModel):
@@ -93,11 +96,37 @@ def install_changes(app: FastAPI) -> None:
                 "signing_profile",
                 "min_ota_battery_mv",
                 "device_id",
+                "release_id",
+                "artifact_id",
+                "expected_sha256",
+                "expected_size",
+                "notes",
             )
             impact = {key: payload[key] for key in fields if key in payload}
+            metadata = payload.get("metadata")
+            if isinstance(metadata, dict):
+                for key in (*fields, "build", "version"):
+                    if key in metadata:
+                        impact[key] = metadata[key]
             snapshot = payload.get("_snapshot")
             if isinstance(snapshot, dict):
-                for key in ("name", "product", "deployment_id"):
+                for key in (
+                    "name",
+                    "product",
+                    "deployment_id",
+                    "release_id",
+                    "hardware_revision",
+                    "chip",
+                    "ota_layout",
+                    "signing_profile",
+                    "build",
+                    "version",
+                    "sha256",
+                    "size",
+                    "state",
+                    "active_deployment_ids",
+                    "active_deployment_count",
+                ):
                     if key in snapshot:
                         impact[key] = snapshot[key]
             return render(
@@ -106,6 +135,7 @@ def install_changes(app: FastAPI) -> None:
                 "changes",
                 change=change,
                 impact=impact,
+                import_source=request.app.state.settings.mcp_inbox_dir,
                 status=effective_status(change, app.state.clock()),
             )
 
@@ -115,29 +145,63 @@ def install_changes(app: FastAPI) -> None:
         reason = body.reason.strip() if body.reason else None
         if not approve and not reason:
             raise APIError(422, "reason_required")
-        with write_transaction(app.state.database) as db:
+
+        # Check before touching the inbox, then repeat after staging under the writer lock.
+        def check_session(db: Session) -> None:
             enabled(request)
             session = db.get(AdminSession, digest(request.cookies.get(COOKIE, "")))
-            if session is None:
+            if session is None or session.expires_at <= app.state.clock():
                 raise APIError(401, "authentication_required")
             if not secrets.compare_digest(
                 session.csrf_digest, digest(request.headers.get("X-CSRF-Token", ""))
             ):
                 raise APIError(403, "csrf_invalid")
-            now = app.state.clock()
-            if session.expires_at <= now:
-                raise APIError(401, "authentication_required")
-            change = decide(
-                db,
-                str(change_id),
-                actor=admin_actor(db),
-                approve=approve,
-                reason=reason,
-                now=now,
-                authorized=lambda row: authorized(row, request.app.state),
-            )
-            result = {"id": change.id, "status": change.status}
-            error = change.error_code
+
+        payload = None
+        with app.state.database.session() as db:
+            check_session(db)
+            row = db.get(MCPChange, str(change_id))
+            if row is None:
+                raise APIError(404, "not_found")
+            if (
+                approve
+                and row.action == "release.import"
+                and row.status == "pending"
+                and row.expires_at > app.state.clock()
+                and authorized(row, request.app.state)
+            ):
+                payload = row.payload_json
+        prepared: PreparedRelease | None = None
+        preparation_error = None
+        # Hold staging ownership through commit; finish slow I/O before taking the DB lock.
+        with ExitStack() as staging:
+            if payload is not None:
+                from app.firmware.inbox import prepare_import
+
+                try:
+                    prepared = staging.enter_context(prepare_import(request.app.state, payload))
+                except APIError as exc:
+                    if exc.status_code >= 500 or exc.status_code == 429:
+                        raise
+                    preparation_error = exc.code
+                except OSError:
+                    raise APIError(503, "storage_unavailable") from None
+            with write_transaction(app.state.database) as db:
+                check_session(db)
+                now = app.state.clock()
+                change = decide(
+                    db,
+                    str(change_id),
+                    actor=admin_actor(db),
+                    approve=approve,
+                    reason=reason,
+                    now=now,
+                    authorized=lambda row: authorized(row, request.app.state),
+                    prepared=prepared,
+                    preparation_error=preparation_error,
+                )
+                result = {"id": change.id, "status": change.status}
+                error = change.error_code
         # Terminal status and audit must survive an HTTP conflict response.
         if error:
             raise APIError(409, error)

@@ -10,7 +10,7 @@ changeForm?.addEventListener("submit", async event => {
     notify("Vyplňte důvod zamítnutí.", true);
     return;
   }
-  await run(event.submitter, async () => {
+  await run(changeForm, async () => {
     try {
       await api("/changes/" + changeForm.dataset.changeId + "/" + action, {
         method: "POST", body: {reason: reason || null}
@@ -21,7 +21,14 @@ changeForm?.addEventListener("submit", async event => {
         window.location.reload();
         return;
       }
+      if (error.status === 503 || error.status === 429) {
+        notify("Server je dočasně nedostupný. Před opakováním zkontrolujte stav návrhu.", true);
+        return;
+      }
       throw error;
     }
   });
 });
+
+// A click before this deferred script loads would submit the form as a GET.
+changeForm?.querySelectorAll('button[type="submit"]').forEach(button => button.disabled = false);

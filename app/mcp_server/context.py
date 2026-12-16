@@ -35,7 +35,11 @@ READ_SCOPES = frozenset().union(*TOOL_SCOPES.values())
 CHANGE_SCOPES = {
     "ota_device_create": {"ota:devices:read", "ota:devices:create"},
     "ota_device_revoke_token": {"ota:devices:read", "ota:devices:revoke"},
-    "ota_change_get": {"ota:devices:read"},
+    "ota_release_import": {"ota:releases:read", "ota:releases:import"},
+    "ota_release_set_notes": {"ota:releases:read", "ota:releases:edit"},
+    "ota_release_withdraw": {"ota:releases:read", "ota:releases:withdraw"},
+    # Status requires a complete pair of scopes for at least one proposal type.
+    "ota_change_get": set(),
 }
 TOOL_SCOPES.update(CHANGE_SCOPES)
 PROPOSE_SCOPES = frozenset().union(*TOOL_SCOPES.values())
@@ -44,9 +48,11 @@ PROPOSE_SCOPES = frozenset().union(*TOOL_SCOPES.values())
 def allowed(name: str, principal: Principal, mode: str = "read") -> bool:
     if mode == "off" or (name in CHANGE_SCOPES and mode != "propose"):
         return False
-    if name == "ota_change_get" and not principal.scopes.intersection(PROPOSE_SCOPES - READ_SCOPES):
-        return False
-    if name == "ota_overview" and (
+    if name == "ota_change_get":
+        return any(
+            allowed(tool, principal, mode) for tool in CHANGE_SCOPES if tool != "ota_change_get"
+        )
+    if name in {"ota_overview", "ota_release_withdraw"} and (
         principal.device_ids is not None or principal.products is not None
     ):
         return False

@@ -3,8 +3,9 @@
 import hashlib
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from typing import BinaryIO
 
 from fastapi import APIRouter, Request
@@ -21,6 +22,23 @@ from app.security.admin import COOKIE, admin_actor
 from app.security.admin import digest as token_digest
 from app.services import write_transaction
 from app.services.upload import prepare_release, register_release
+
+_slots_lock = Lock()
+
+
+@contextmanager
+def upload_slot(state):
+    """Share the same bounded capacity between HTTP uploads and inbox imports."""
+    with _slots_lock:
+        if not hasattr(state, "upload_slots"):
+            state.upload_slots = BoundedSemaphore(state.settings.max_concurrent_uploads)
+        slots = state.upload_slots
+    if not slots.acquire(blocking=False):
+        raise APIError(429, "upload_busy", headers={"Retry-After": "1"})
+    try:
+        yield
+    finally:
+        slots.release()
 
 
 class UploadedRelease(BaseModel):
@@ -158,17 +176,8 @@ def add_upload_routes(router: APIRouter) -> None:
         },
     )
     async def upload(request: Request):
-        if not hasattr(request.app.state, "upload_slots"):
-            request.app.state.upload_slots = BoundedSemaphore(
-                request.app.state.settings.max_concurrent_uploads
-            )
-        slots = request.app.state.upload_slots
-        if not slots.acquire(blocking=False):
-            raise APIError(429, "upload_busy", headers={"Retry-After": "1"})
-        try:
+        with upload_slot(request.app.state):
             return await receive_upload(request)
-        finally:
-            slots.release()
 
 
 async def receive_upload(request: Request):
