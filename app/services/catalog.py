@@ -118,7 +118,13 @@ def list_releases(
 
 
 def patch_release(
-    db: Session, release_id: UUID4, *, notes: str, actor: Actor, now: datetime
+    db: Session,
+    release_id: UUID4,
+    *,
+    notes: str,
+    actor: Actor,
+    now: datetime,
+    audit_context: dict | None = None,
 ) -> Release:
     release = get_release(db, release_id)
     if release.notes != notes:
@@ -129,14 +135,20 @@ def patch_release(
             action="release.notes",
             object_type="release",
             object_id=release.id,
-            change={"notes_changed": True},
+            change={"notes_changed": True, **(audit_context or {})},
         )
         audit.received_at = now
     return release
 
 
 def withdraw_release(
-    db: Session, release_id: UUID4, *, reason: str, actor: Actor, now: datetime
+    db: Session,
+    release_id: UUID4,
+    *,
+    reason: str,
+    actor: Actor,
+    now: datetime,
+    audit_context: dict | None = None,
 ) -> Release:
     release = get_release(db, release_id)
     if release.state != "withdrawn":
@@ -149,7 +161,7 @@ def withdraw_release(
             object_type="release",
             object_id=release.id,
             reason=reason,
-            change={"state": "withdrawn"},
+            change={"state": "withdrawn", **(audit_context or {})},
         )
         audit.received_at = now
     return release

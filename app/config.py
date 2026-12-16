@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     mcp_jwks_url: str | None = None
     mcp_allowed_origins: str = ""
     mcp_policy_file: Path | None = None
+    mcp_inbox_dir: Path | None = None
 
     @field_validator("mcp_resource_url", "mcp_issuer", "mcp_jwks_url")
     @classmethod

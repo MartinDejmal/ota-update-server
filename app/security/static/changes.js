@@ -10,7 +10,7 @@ changeForm?.addEventListener("submit", async event => {
     notify("Vyplňte důvod zamítnutí.", true);
     return;
   }
-  await run(event.submitter, async () => {
+  await run(changeForm, async () => {
     try {
       await api("/changes/" + changeForm.dataset.changeId + "/" + action, {
         method: "POST", body: {reason: reason || null}
@@ -19,6 +19,10 @@ changeForm?.addEventListener("submit", async event => {
     } catch (error) {
       if (error.status === 409) {
         window.location.reload();
+        return;
+      }
+      if (error.status === 503 || error.status === 429) {
+        notify("Server je dočasně nedostupný. Před opakováním zkontrolujte stav návrhu.", true);
         return;
       }
       throw error;

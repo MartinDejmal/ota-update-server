@@ -16,11 +16,15 @@ from app.errors import APIError
 from app.mcp_server.context import CHANGE_SCOPES, Principal
 from app.schemas import DeviceCreate
 from app.security.audit import record_admin_change
-from app.services import Actor
+from app.services import Actor, catalog, release_changes, upload
+from app.services.upload import PreparedRelease
 
 SCOPES = {
     "device.create": CHANGE_SCOPES["ota_device_create"],
     "device.revoke_token": CHANGE_SCOPES["ota_device_revoke_token"],
+    "release.import": CHANGE_SCOPES["ota_release_import"],
+    "release.set_notes": CHANGE_SCOPES["ota_release_set_notes"],
+    "release.withdraw": CHANGE_SCOPES["ota_release_withdraw"],
 }
 _UUID4 = TypeAdapter(UUID4)
 
@@ -48,6 +52,11 @@ def can_access(change: MCPChange, principal: Principal) -> bool:
         or not SCOPES[change.action] <= principal.scopes
     ):
         return False
+    if change.action.startswith("release."):
+        return (principal.products is None or change.product in principal.products) and (
+            change.action != "release.withdraw"
+            or (principal.products is None and principal.device_ids is None)
+        )
     if change.action == "device.create":
         return principal.products is None or change.product in principal.products
     return (principal.device_ids is None or change.device_id in principal.device_ids) and (
@@ -64,6 +73,8 @@ def _reason(value: str | None) -> str:
 
 def _normalize(action: str, payload: dict) -> dict:
     try:
+        if action in release_changes.PAYLOADS:
+            return release_changes.PAYLOADS[action].model_validate(payload).model_dump(mode="json")
         if action == "device.create":
             return DeviceCreate.model_validate(payload).model_dump(mode="json")
         if action == "device.revoke_token" and set(payload) == {"device_id"}:
@@ -167,7 +178,23 @@ def propose(
         product=normalized.get("product", ""),
         device_id=normalized.get("device_id"),
     )
-    if action == "device.revoke_token":
+    if action.startswith("release."):
+        if action == "release.import":
+            product = normalized["metadata"]["product"]
+        else:
+            product = release_changes.release_row(db, normalized["release_id"]).product
+        if principal.products is not None and product not in principal.products:
+            raise APIError(404, "not_found")
+        if previous is None:
+            candidate.product = product
+        if not can_access(candidate, principal):
+            raise APIError(403, "forbidden")
+        if previous is not None:
+            return previous
+        impact, precondition = release_changes.snapshot(db, action, normalized)
+        normalized["_snapshot"] = impact
+        candidate.payload_json = normalized
+    elif action == "device.revoke_token":
         device = _device(db, normalized["device_id"])
         # Enforce today's row restrictions even for a replay of an old proposal.
         if (principal.device_ids is not None and device.id not in principal.device_ids) or (
@@ -226,6 +253,10 @@ def get_owned(db: Session, principal: Principal, change_id: str, now: datetime) 
     change = db.get(MCPChange, change_id, populate_existing=True)
     if change is None or not can_access(change, principal):
         raise APIError(404, "not_found")
+    if change.action in {"release.set_notes", "release.withdraw"} and change.payload_json:
+        release = release_changes.release_row(db, change.payload_json["release_id"])
+        if principal.products is not None and release.product not in principal.products:
+            raise APIError(404, "not_found")
     if change.action == "device.revoke_token":
         device = db.get(Device, change.device_id)
         if device is not None and (
@@ -244,6 +275,8 @@ def decide(
     reason: str | None,
     now: datetime,
     authorized: Callable[[MCPChange], bool],
+    prepared: PreparedRelease | None = None,
+    preparation_error: str | None = None,
 ) -> MCPChange:
     """Return terminal failures for the caller to commit before reporting an error."""
     change = db.get(MCPChange, change_id, populate_existing=True)
@@ -260,6 +293,26 @@ def decide(
         status, error = "stale", "stale_change"
     elif not approve:
         status = "rejected"
+    elif change.action.startswith("release."):
+        payload = {
+            key: value for key, value in (change.payload_json or {}).items() if key != "_snapshot"
+        }
+        try:
+            payload = _normalize(change.action, payload)
+            _, precondition = release_changes.snapshot(db, change.action, payload)
+            if precondition != change.precondition_hash:
+                status, error = "stale", "stale_change"
+            elif change.action == "release.import":
+                if preparation_error:
+                    status, error = "failed", preparation_error
+                elif prepared is None or not release_changes.preparation_matches(payload, prepared):
+                    status, error = "failed", "artifact_mismatch"
+        except APIError as exc:
+            status, error = (
+                ("failed", "release_exists")
+                if exc.code == "release_exists"
+                else ("stale", "stale_change")
+            )
     elif change.action == "device.revoke_token":
         device = db.get(Device, change.device_id, populate_existing=True)
         if device is None or _precondition(db, device) != change.precondition_hash:
@@ -283,25 +336,29 @@ def decide(
         db.refresh(change)
         return change
     if status == "applied":
-        if change.action == "device.create":
+        if change.action.startswith("release."):
+            _apply_release(db, change, actor, now, prepared)
+        elif change.action == "device.create":
             body = DeviceCreate.model_validate(change.payload_json)
             device = Device(id=str(uuid4()), token_digest=None, created_at=now, **body.model_dump())
             db.add(device)
-        else:
+        elif change.action == "device.revoke_token":
             assert device is not None
             device.token_digest = None
-        change.result_json = {"id": device.id, "credentials_active": False}
-        _audit(
-            db,
-            change,
-            actor.name,
-            change.action,
-            now,
-            change.reason,
-            result=change.result_json,
-            approver=actor.name,
-            device_id=device.id,
-        )
+        if not change.action.startswith("release."):
+            assert device is not None
+            change.result_json = {"id": device.id, "credentials_active": False}
+            _audit(
+                db,
+                change,
+                actor.name,
+                change.action,
+                now,
+                change.reason,
+                result=change.result_json,
+                approver=actor.name,
+                device_id=device.id,
+            )
     _audit(
         db,
         change,
@@ -314,3 +371,48 @@ def decide(
     )
     db.flush()
     return change
+
+
+def _apply_release(
+    db: Session, change: MCPChange, actor: Actor, now: datetime, prepared: PreparedRelease | None
+) -> None:
+    assert change.payload_json is not None
+    payload = change.payload_json
+    linkage = {
+        "change_id": change.id,
+        "principal_key": change.principal_key,
+        "subject": change.subject,
+        "client_id": change.client_key,
+        "request_id": change.request_id,
+        "trace_id": change.trace_id,
+        "approver": actor.name,
+        "action": change.action,
+    }
+    if change.action == "release.import":
+        assert prepared is not None
+        change.result_json = upload.register_release(
+            db, prepared, actor=actor, now=now, audit_context=linkage
+        )
+    elif change.action == "release.set_notes":
+        notes_changed = (
+            release_changes.release_row(db, payload["release_id"]).notes != payload["notes"]
+        )
+        catalog.patch_release(
+            db,
+            _UUID4.validate_python(payload["release_id"]),
+            notes=payload["notes"],
+            actor=actor,
+            now=now,
+            audit_context=linkage,
+        )
+        change.result_json = {"id": payload["release_id"], "notes_changed": notes_changed}
+    else:
+        catalog.withdraw_release(
+            db,
+            _UUID4.validate_python(payload["release_id"]),
+            reason=change.reason or "",
+            actor=actor,
+            now=now,
+            audit_context=linkage,
+        )
+        change.result_json = {"id": payload["release_id"], "state": "withdrawn"}
