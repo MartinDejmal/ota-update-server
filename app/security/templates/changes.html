@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Návrhy změn{% endblock %}
+{% block content %}
+<h1>Návrhy změn</h1>
+<p>Agent navrhuje změny. Operaci provede až výslovné schválení správce.</p>
+<table><thead><tr><th>Návrh</th><th>Operace</th><th>Stav</th><th>Vytvořeno</th></tr></thead><tbody>
+{% for item in items %}
+<tr><td><a href="/admin/changes/{{ item.id }}">{{ item.id }}</a></td><td>{{ item.action }}</td><td>{{ item.status }}</td><td>{{ local(item.created_at) }}</td></tr>
+{% else %}<tr><td colspan="4">Žádné návrhy změn.</td></tr>{% endfor %}
+</tbody></table>
+{% if next_url %}<a href="{{ next_url }}">Další návrhy</a>{% endif %}
+{% endblock %}

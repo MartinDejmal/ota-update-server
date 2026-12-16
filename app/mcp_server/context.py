@@ -1,7 +1,8 @@
-"""Immutable request identity and the complete read-mode allowlist."""
+"""Immutable request identity and the mode-specific allowlists."""
 
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -11,6 +12,8 @@ class Principal:
     scopes: frozenset[str]
     products: frozenset[str] | None
     device_ids: frozenset[str] | None
+    issuer: str = ""
+    expires_at: datetime | None = None
 
 
 principal_var: ContextVar[Principal] = ContextVar("mcp_principal")
@@ -29,7 +32,20 @@ TOOL_SCOPES = {
 READ_SCOPES = frozenset().union(*TOOL_SCOPES.values())
 
 
-def allowed(name: str, principal: Principal) -> bool:
+CHANGE_SCOPES = {
+    "ota_device_create": {"ota:devices:read", "ota:devices:create"},
+    "ota_device_revoke_token": {"ota:devices:read", "ota:devices:revoke"},
+    "ota_change_get": {"ota:devices:read"},
+}
+TOOL_SCOPES.update(CHANGE_SCOPES)
+PROPOSE_SCOPES = frozenset().union(*TOOL_SCOPES.values())
+
+
+def allowed(name: str, principal: Principal, mode: str = "read") -> bool:
+    if mode == "off" or (name in CHANGE_SCOPES and mode != "propose"):
+        return False
+    if name == "ota_change_get" and not principal.scopes.intersection(PROPOSE_SCOPES - READ_SCOPES):
+        return False
     if name == "ota_overview" and (
         principal.device_ids is not None or principal.products is not None
     ):

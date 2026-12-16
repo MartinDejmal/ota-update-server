@@ -1,4 +1,4 @@
-"""Official SDK transport for the isolated, read-only MCP catalog."""
+"""Official SDK transport for the mode-specific MCP catalog."""
 
 import json
 import logging
@@ -18,10 +18,13 @@ from starlette.requests import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.errors import MCP_REQUEST_LIMIT, APIError
-from app.mcp_server import reads
+from app.mcp_server import changes, reads
 from app.mcp_server.context import Principal, allowed, principal_var, trace_var
 
 _DESCRIPTIONS = {
+    "ota_device_create": "Propose a new inactive device. Requires separate administrator approval. Reuse request_id only for an identical retry. No token is issued.",
+    "ota_device_revoke_token": "Propose revoking one station credential. A web administrator must approve before access is lost. Reuse request_id on retry.",
+    "ota_change_get": "Read the status of your own proposal by change_id. Pending means no change has been applied.",
     "ota_overview": "Read global counts of offline devices and unknown, failed, rolled-back or unavailable outcomes. Requires unrestricted visibility.",
     "ota_devices_list": "List visible devices with product and contact-state filters, recent contact, active credentials and firmware build; uses bounded cursor pages.",
     "ota_device_get": "Read one visible device, distinguishing currently observed firmware from last confirmed firmware. Downloading an image does not confirm installation.",
@@ -32,7 +35,19 @@ _DESCRIPTIONS = {
     "ota_deployment_get": "Observe one visible deployment's control state, result, retry generation and restrictions, confirmation and timeout_due at observed_at. Does not expire attempts or prove installation from a download.",
 }
 _SAFE_CODES = frozenset(
-    {"not_found", "invalid_cursor", "validation_error", "unavailable", "response_too_large"}
+    {
+        "not_found",
+        "invalid_cursor",
+        "validation_error",
+        "unavailable",
+        "response_too_large",
+        "idempotency_conflict",
+        "insufficient_scope",
+        "change_expired",
+        "too_many_pending_changes",
+        "forbidden",
+        "reason_required",
+    }
 )
 
 
@@ -76,13 +91,18 @@ def build_transport(state: Any) -> tuple[ASGIApp, AbstractAsyncContextManager[No
             child.handlers.clear()
             child.propagate = True
 
+    mode = getattr(getattr(state, "settings", None), "mcp_mode", "read")
+    registry = dict(reads.TOOLS)
+    if mode == "propose":
+        registry.update(changes.TOOLS)
+
     async def list_tools(
         ctx: ServerRequestContext[Any], params: types.PaginatedRequestParams | None
     ) -> types.ListToolsResult:
         principal, _ = _identity(ctx)
         tools = []
-        for name, (input_model, output_model) in reads.TOOLS.items():
-            if allowed(name, principal):
+        for name, (input_model, output_model) in registry.items():
+            if allowed(name, principal, mode):
                 tools.append(
                     types.Tool(
                         name=name,
@@ -90,8 +110,8 @@ def build_transport(state: Any) -> tuple[ASGIApp, AbstractAsyncContextManager[No
                         input_schema=input_model.model_json_schema(),
                         output_schema=output_model.model_json_schema(),
                         annotations=types.ToolAnnotations(
-                            read_only_hint=True,
-                            destructive_hint=False,
+                            read_only_hint=name not in changes.ACTIONS,
+                            destructive_hint=name == "ota_device_revoke_token",
                             idempotent_hint=True,
                             open_world_hint=False,
                         ),
@@ -103,11 +123,11 @@ def build_transport(state: Any) -> tuple[ASGIApp, AbstractAsyncContextManager[No
         ctx: ServerRequestContext[Any], params: types.CallToolRequestParams
     ) -> types.CallToolResult:
         principal, trace = _identity(ctx)
-        if params.name not in reads.TOOLS:
+        if params.name not in registry:
             return _error("unknown_tool", trace)
-        if not allowed(params.name, principal):
+        if not allowed(params.name, principal, mode):
             return _error("insufficient_scope", trace)
-        input_model, output_model = reads.TOOLS[params.name]
+        input_model, output_model = registry[params.name]
         try:
             arguments = input_model.model_validate_json(
                 json.dumps(params.arguments or {}), strict=True, extra="forbid"
@@ -115,9 +135,14 @@ def build_transport(state: Any) -> tuple[ASGIApp, AbstractAsyncContextManager[No
         except (ValidationError, ValueError, TypeError):
             return _error("validation_error", trace)
         try:
-            value = await anyio.to_thread.run_sync(
-                reads.execute, params.name, arguments, principal, state
-            )
+            if params.name in changes.TOOLS:
+                value = await anyio.to_thread.run_sync(
+                    changes.execute, params.name, arguments, principal, state, trace
+                )
+            else:
+                value = await anyio.to_thread.run_sync(
+                    reads.execute, params.name, arguments, principal, state
+                )
             safe = output_model.model_validate(value, extra="forbid").model_dump(mode="json")
             return _result(safe)
         except APIError as exc:
@@ -132,7 +157,7 @@ def build_transport(state: Any) -> tuple[ASGIApp, AbstractAsyncContextManager[No
         on_list_tools=list_tools,
         on_call_tool=call_tool,
         get_tool_input_schema=lambda name: (
-            reads.TOOLS[name][0].model_json_schema() if name in reads.TOOLS else None
+            registry[name][0].model_json_schema() if name in registry else None
         ),
     )
     # Do not export spans derived from untrusted tool parameters.

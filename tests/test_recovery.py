@@ -310,3 +310,53 @@ def test_restored_http_history_and_authenticated_download(source, tmp_path):
         assert history.status_code == 200
         assert history.json()["items"][0]["bytes_sent"] == len(content)
     assert _inventory(original) == before
+
+
+def test_restore_invalidates_pending_changes_atomically_with_sessions(source, tmp_path):
+    from app.db.models import MCPChange
+
+    original, _, _ = source
+    settings = Settings(public_base_url="https://ota.test", data_dir=original)
+    database = Database(settings)
+    with database.session() as db, db.begin():
+        for status in ("pending", "applied"):
+            db.add(
+                MCPChange(
+                    principal_key="a" * 64,
+                    client_key="client",
+                    subject="subject",
+                    product="test",
+                    request_id=str(uuid4()),
+                    action="device.create",
+                    required_scopes=[],
+                    payload_json={"name": "test"},
+                    request_hash="b" * 64,
+                    precondition_hash="c" * 64,
+                    trace_id=status,
+                    status=status,
+                    expires_at=datetime.now(UTC) + timedelta(minutes=10),
+                )
+            )
+    database.dispose()
+    target, _ = backup(original, tmp_path)
+    restored = tmp_path / "restored"
+    report = restore_backup(target, restored, offline=True)
+    assert report["invalidated_mcp_changes"] == 1
+    assert report["revoked_sessions"] == 1
+    with closing(sqlite3.connect(restored / "ota.sqlite")) as connection:
+        assert connection.execute(
+            "SELECT status, error_code FROM mcp_changes WHERE trace_id='pending'"
+        ).fetchone() == ("failed", "recovery_restored")
+        assert connection.execute(
+            "SELECT status FROM mcp_changes WHERE trace_id='applied'"
+        ).fetchone() == ("applied",)
+        audit = json.loads(
+            connection.execute(
+                "SELECT change_json FROM admin_audit WHERE action='recovery.restore'"
+            ).fetchone()[0]
+        )
+        assert audit["invalidated_mcp_changes"] == 1
+    with closing(sqlite3.connect(original / "ota.sqlite")) as connection:
+        assert connection.execute(
+            "SELECT status FROM mcp_changes WHERE trace_id='pending'"
+        ).fetchone() == ("pending",)

@@ -40,6 +40,21 @@ class JSONText(TypeDecorator[Any]):
         return json.loads(value) if value is not None else None
 
 
+class NullableJSONText(TypeDecorator[Any]):
+    """JSON whose absent value is SQL NULL, for redactable proposal details."""
+
+    impl = Text
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Any) -> str | None:
+        if value is None:
+            return None
+        return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True)
+
+    def process_result_value(self, value: str | None, dialect: Any) -> Any:
+        return json.loads(value) if value is not None else None
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -281,3 +296,41 @@ class MaintenanceLease(Base):
     name: Mapped[str] = mapped_column(String(64), primary_key=True)
     owner: Mapped[str] = mapped_column(String(36))
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
+class MCPChange(Identified, Base):
+    """Durable human approval proposal; deduplication survives detail retention."""
+
+    __tablename__ = "mcp_changes"
+    __table_args__ = (
+        UniqueConstraint(
+            "principal_key", "client_key", "request_id", name="uq_mcp_changes_request"
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'applied', 'rejected', 'expired', 'stale', 'failed')",
+            name="ck_mcp_changes_status",
+        ),
+        Index("ix_mcp_changes_status_expires_at", "status", "expires_at"),
+        Index("ix_mcp_changes_created_at_id", "created_at", "id"),
+        Index("ix_mcp_changes_client_status", "client_key", "status"),
+    )
+    principal_key: Mapped[str] = mapped_column(String(64))
+    client_key: Mapped[str] = mapped_column(Text)
+    subject: Mapped[str] = mapped_column(Text)
+    product: Mapped[str] = mapped_column(String(64))
+    device_id: Mapped[str | None] = mapped_column(String(36))
+    request_id: Mapped[str] = mapped_column(String(36))
+    action: Mapped[str] = mapped_column(String(64))
+    required_scopes: Mapped[list[str]] = mapped_column(JSONText())
+    payload_json: Mapped[dict[str, Any] | None] = mapped_column(NullableJSONText())
+    request_hash: Mapped[str] = mapped_column(String(64))
+    precondition_hash: Mapped[str] = mapped_column(String(64))
+    reason: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    decided_by: Mapped[str | None] = mapped_column(Text)
+    result_json: Mapped[dict[str, Any] | None] = mapped_column(NullableJSONText())
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    trace_id: Mapped[str] = mapped_column(String(64))

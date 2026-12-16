@@ -15,6 +15,9 @@
 {% for key,path,label in [('devices','/admin','Stanice'),('releases','/admin/releases','Firmware'),('deployments','/admin/deployments','Nasazení')] %}
 <a href="{{ path }}"{% if active == key %} aria-current="page"{% endif %}>{{ label }}</a>
 {% endfor %}
+{% if request.app.state.settings.mcp_mode == 'propose' %}
+<a href="/admin/changes"{% if active == 'changes' %} aria-current="page"{% endif %}>Návrhy změn</a>
+{% endif %}
 </nav>
 <form method="post" action="/admin/logout"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>Odhlásit se</button></form>
 </div></header>

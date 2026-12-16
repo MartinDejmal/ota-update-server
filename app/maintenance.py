@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import delete, exists, select, text, update
+from sqlalchemy import delete, exists, null, or_, select, text, update
 
 from app.config import Settings
 from app.db import Database
@@ -18,6 +18,7 @@ from app.db.models import (
     Attempt,
     CheckIn,
     MaintenanceLease,
+    MCPChange,
     Offer,
     Release,
     RequestDedup,
@@ -206,6 +207,94 @@ def cleanup_temporary(storage: Storage, lease: Lease, now: datetime) -> int:
     return removed
 
 
+def _finish_pending(db, changes: list[MCPChange], now: datetime, *, status: str, code: str) -> None:
+    for change in changes:
+        change.status = status
+        change.decided_at = now
+        change.decided_by = "maintenance"
+        change.error_code = code
+        db.add(
+            AdminAudit(
+                actor="maintenance",
+                action=f"mcp.change.{status}",
+                object_type="mcp_change",
+                object_id=change.id,
+                received_at=now,
+                change_json={"status": status, "error_code": code, "trace_id": change.trace_id},
+            )
+        )
+
+
+def invalidate_pending(database: Database, now: datetime) -> int:
+    """Fail closed after disabling writes; an empty proposal store causes no writes."""
+    total = 0
+    while True:
+        with database.session() as db:
+            if (
+                db.scalar(select(MCPChange.id).where(MCPChange.status == "pending").limit(1))
+                is None
+            ):
+                return total
+        with database.session() as db, db.begin():
+            db.execute(text("BEGIN IMMEDIATE"))
+            changes = list(
+                db.scalars(select(MCPChange).where(MCPChange.status == "pending").limit(BATCH_SIZE))
+            )
+            _finish_pending(db, changes, now, status="failed", code="mcp_disabled")
+            total += len(changes)
+        if len(changes) < BATCH_SIZE:
+            return total
+
+
+def maintain_changes(lease: Lease, now: datetime) -> dict[str, int]:
+    report = {"expired_mcp_changes": 0, "redacted_mcp_changes": 0}
+    while True:
+        with lease.batch() as db:
+            changes = list(
+                db.scalars(
+                    select(MCPChange)
+                    .where(MCPChange.status == "pending", MCPChange.expires_at <= now)
+                    .order_by(MCPChange.expires_at, MCPChange.id)
+                    .limit(BATCH_SIZE)
+                )
+            )
+            _finish_pending(db, changes, now, status="expired", code="change_expired")
+            report["expired_mcp_changes"] += len(changes)
+        if len(changes) < BATCH_SIZE:
+            break
+    cutoff = now - timedelta(days=30)
+    while True:
+        with lease.batch() as db:
+            identifiers = list(
+                db.scalars(
+                    select(MCPChange.id)
+                    .where(
+                        MCPChange.status != "pending",
+                        or_(
+                            MCPChange.decided_at <= cutoff,
+                            (MCPChange.decided_at.is_(None)) & (MCPChange.expires_at <= cutoff),
+                        ),
+                        or_(
+                            MCPChange.payload_json.is_not(None),
+                            MCPChange.reason.is_not(None),
+                            MCPChange.result_json.is_not(None),
+                        ),
+                    )
+                    .order_by(MCPChange.created_at, MCPChange.id)
+                    .limit(BATCH_SIZE)
+                )
+            )
+            if identifiers:
+                db.execute(
+                    update(MCPChange)
+                    .where(MCPChange.id.in_(identifiers), MCPChange.status != "pending")
+                    .values(payload_json=null(), reason=None, result_json=null())
+                )
+            report["redacted_mcp_changes"] += len(identifiers)
+        if len(identifiers) < BATCH_SIZE:
+            return report
+
+
 def _run(settings: Settings, *, retention: bool, audit: bool) -> dict:
     database = Database(settings)
     lease = Lease(database)
@@ -219,6 +308,7 @@ def _run(settings: Settings, *, retention: bool, audit: bool) -> dict:
         now = utc_now()
         report: dict = {}
         if retention:
+            report.update(maintain_changes(lease, now))
             total = 0
             while True:
                 with lease.batch() as db:

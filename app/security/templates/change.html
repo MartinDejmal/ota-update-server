@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Návrh změny{% endblock %}
+{% block scripts %}<script defer src="/admin/static/changes.js"></script>{% endblock %}
+{% block content %}
+<p><a href="/admin/changes">Návrhy změn</a></p>
+<h1>Návrh změny</h1>
+<dl>
+<dt>ID návrhu</dt><dd>{{ change.id }}</dd>
+<dt>Operace</dt><dd>{{ change.action }}</dd>
+<dt>Stav</dt><dd id="change-status">{{ status }}</dd>
+<dt>Navrhovatel</dt><dd>{{ change.subject }}</dd>
+<dt>Klient</dt><dd>{{ change.client_key }}</dd>
+<dt>Důvod návrhu</dt><dd>{{ change.reason or 'Podrobnosti byly odstraněny.' }}</dd>
+<dt>Vytvořeno</dt><dd>{{ local(change.created_at) }}</dd>
+<dt>Expirace</dt><dd>{{ local(change.expires_at) }}</dd>
+{% if change.decided_at %}<dt>Rozhodl</dt><dd>{{ change.decided_by }}</dd><dt>Čas rozhodnutí</dt><dd>{{ local(change.decided_at) }}</dd>{% endif %}
+{% if change.error_code %}<dt>Výsledek</dt><dd>{{ change.error_code }}</dd>{% endif %}
+</dl>
+<h2>Dopad</h2>
+{% if change.action == 'device.create' %}
+<p>Vytvoří stanici bez aktivních přihlašovacích údajů. Po schválení správce aktivuje přístup rotací tokenu na detailu stanice.</p>
+{% elif change.action == 'device.revoke_token' %}
+<p>Zneplatní token uvedené stanice a znemožní jí další přihlášení. Historie a přiřazení zůstanou zachovány.</p>
+{% endif %}
+{% if impact %}<dl>{% for key,value in impact.items() %}<dt>{{ key }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+{% else %}<p>Podrobnosti návrhu byly odstraněny.</p>{% endif %}
+{% if change.result_json and change.result_json.get('id') %}
+<p><a href="/admin/devices/{{ change.result_json['id'] }}">Výsledná stanice: {{ change.result_json['id'] }}</a></p>
+{% endif %}
+{% if status == 'pending' %}
+<form id="change-decision" data-change-id="{{ change.id }}">
+<label>Důvod rozhodnutí (povinný při zamítnutí)<textarea name="reason" maxlength="256"></textarea></label>
+<button type="submit" value="approve">Schválit změnu</button>
+<button type="submit" value="reject">Zamítnout změnu</button>
+</form>
+{% endif %}
+{% endblock %}

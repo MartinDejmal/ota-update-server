@@ -3,6 +3,7 @@
 **Návrh pro implementaci, nikoli popis dostupné funkce.** Podklad je [issue #37](https://github.com/MartinDejmal/ota-update-server/issues/37) bez dalších komentářů a [main 63d3ce6](https://github.com/MartinDejmal/ota-update-server/tree/63d3ce639ed3e77f50e3b5b6a07bae763cf4f034). Před vývojem porovnej změny v main. Názvy nových nástrojů, oprávnění a limity níže jsou návrh.
 
 Výsledky etapy A a rozhraní pro další vývoj uvádí [ověření klienta a služeb](mcp-stage-a.md).
+Aktuální rozhraní popisují [čtení v etapě B](mcp-read.md) a [schvalování změn v etapě C](mcp-proposals.md).
 
 ## 1. Co má umět první vydání
 
