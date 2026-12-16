@@ -19,12 +19,12 @@ from app.db.models import (
     Release,
     RequestDedup,
 )
-from app.deployments import release_eligibility
 from app.errors import APIError
 from app.events import accept_events
 from app.policy import attempt_decision, expire_attempts
 from app.schemas import CheckInIn, CheckInResponse, ErrorResponse
 from app.security.device import authenticate_device, device_bearer
+from app.services.deployments import release_eligibility
 
 
 def add_checkin_routes(router: APIRouter) -> None:

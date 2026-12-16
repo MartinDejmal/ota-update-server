@@ -14,10 +14,12 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import delete, text
+from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.db.models import AdminCredential, AdminSession
 from app.errors import APIError
+from app.services import Actor
 
 COOKIE = "__Host-ota_session"
 LOGIN_COOKIE = "__Host-ota_login"
@@ -48,6 +50,14 @@ async def bounded_form(request: Request):
     if any(len(values) != 1 for values in fields.values()):
         raise APIError(400, "invalid_form")
     return {key: values[0] for key, values in fields.items()}
+
+
+def admin_actor(db: Session) -> Actor:
+    """Resolve the single administrator after the router has verified the session."""
+    credential = db.get(AdminCredential, 1)
+    if credential is None:
+        raise APIError(401, "authentication_required")
+    return Actor(name=credential.username)
 
 
 def require_admin(request: Request) -> AdminSession:

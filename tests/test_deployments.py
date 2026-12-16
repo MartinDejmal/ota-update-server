@@ -191,3 +191,131 @@ def test_concurrent_assignment_and_stable_pages(setup):
         client.get("/api/v1/admin/deployments?state=active").json()["items"][0]["device_id"]
         == device_id
     )
+
+
+def test_read_only_detail_preserves_stale_attempt_and_http_expires(setup):
+    from datetime import timedelta
+
+    from app.services.deployments import deployment_detail
+
+    client, database, _, device_id, _ = setup
+    identifier = create(setup).json()["id"]
+    now = client.app.state.clock()
+    stale_at = now - timedelta(seconds=client.app.state.settings.attempt_idle_timeout_seconds)
+    with database.session() as db, db.begin():
+        offer = Offer(deployment_id=identifier, expires_at=now, manifest={})
+        db.add(offer)
+        db.flush()
+        attempt = Attempt(
+            offer_id=offer.id,
+            deployment_id=identifier,
+            device_id=device_id,
+            body_digest="d" * 64,
+            from_firmware={"build": 1},
+            to_firmware={"build": 2},
+            started_at=stale_at,
+            last_activity_at=stale_at,
+        )
+        db.add(attempt)
+        db.flush()
+        attempt_id = attempt.id
+
+    def snapshot(db):
+        # Every table, including audit and all attempt/deployment fields.
+        return {
+            table.name: sorted(repr(tuple(row)) for row in db.execute(table.select()))
+            for table in Deployment.metadata.sorted_tables
+        }
+
+    with database.session() as db:
+        before = snapshot(db)
+    # Commit deliberately: rollback on session close must not conceal mutations.
+    with database.session() as db, db.begin():
+        detail = deployment_detail(db, identifier, client.app.state.settings, now)
+        assert detail.timeout_due is True
+        assert detail.observed_at == now
+        assert detail.retry_block == "attempt_active"
+        assert detail.result_state == "pending"
+        assert snapshot(db) == before
+    with database.session() as db:
+        assert snapshot(db) == before
+
+    response = client.get(f"/api/v1/admin/deployments/{identifier}")
+    assert response.status_code == 200
+    assert response.json()["retry_block"] == "attempt_result_unknown"
+    assert response.json()["result_state"] == "unknown"
+    assert "timeout_due" not in response.json()
+    assert "observed_at" not in response.json()
+    with database.session() as db:
+        assert db.get(Attempt, attempt_id).status == "unknown"
+        assert db.get(Attempt, attempt_id).closed_at == now
+        assert db.get(Deployment, identifier).result_state == "unknown"
+        assert snapshot(db)["admin_audit"] == before["admin_audit"]
+
+
+def test_timeout_belongs_only_to_the_observed_deployment(setup):
+    from datetime import timedelta
+
+    from app.services.deployments import deployment_detail
+
+    client, database, headers, device_id, _ = setup
+    old_id = create(setup).json()["id"]
+    client.post(
+        f"/api/v1/admin/deployments/{old_id}/cancel", headers=headers, json={"reason": "stop"}
+    )
+    new_id = create(setup).json()["id"]
+    now = client.app.state.clock()
+    settings = client.app.state.settings
+    with database.session() as db, db.begin():
+        offer = Offer(deployment_id=new_id, expires_at=now, manifest={})
+        db.add(offer)
+        db.flush()
+        db.add(
+            Attempt(
+                offer_id=offer.id,
+                deployment_id=new_id,
+                device_id=device_id,
+                body_digest="d" * 64,
+                from_firmware={"build": 1},
+                to_firmware={"build": 2},
+                last_activity_at=now - timedelta(seconds=settings.attempt_idle_timeout_seconds),
+            )
+        )
+    with database.session() as db:
+        assert not deployment_detail(db, old_id, settings, now).timeout_due
+        assert deployment_detail(db, new_id, settings, now).timeout_due
+
+
+def test_service_create_uses_explicit_actor_and_transaction_rollback(setup):
+    from uuid import UUID
+
+    from app.services import Actor, write_transaction
+    from app.services.deployments import create_deployment
+
+    client, database, _, device_id, release_id = setup
+    with pytest.raises(RuntimeError, match="rollback"), write_transaction(database) as db:
+        create_deployment(
+            db,
+            Actor(name="integration:test"),
+            UUID(device_id),
+            UUID(release_id),
+            client.app.state.storage.firmware_dir,
+            client.app.state.clock(),
+        )
+        raise RuntimeError("rollback")
+    with database.session() as db:
+        assert db.scalar(select(Deployment)) is None
+        assert db.scalar(select(AdminAudit).where(AdminAudit.action == "deployment.create")) is None
+    with write_transaction(database) as db:
+        create_deployment(
+            db,
+            Actor(name="integration:test"),
+            UUID(device_id),
+            UUID(release_id),
+            client.app.state.storage.firmware_dir,
+            client.app.state.clock(),
+        )
+    with database.session() as db:
+        audit = db.scalar(select(AdminAudit).where(AdminAudit.action == "deployment.create"))
+        assert audit.actor == "integration:test"
+        assert audit.received_at == client.app.state.clock()

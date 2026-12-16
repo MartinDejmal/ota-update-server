@@ -20,9 +20,9 @@ from starlette.types import Receive, Scope, Send
 
 from app.db.models import Attempt, Deployment, DownloadRequest, Release
 from app.errors import APIError
-from app.firmware.catalog import release_availability
 from app.policy import expire_attempts
 from app.security.device import authenticate_device, device_bearer
+from app.services.catalog import release_availability
 
 logger = logging.getLogger(__name__)
 CHUNK_SIZE = 64 * 1024
