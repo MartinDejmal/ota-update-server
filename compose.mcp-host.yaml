@@ -1,0 +1,17 @@
+# Use with compose.yaml behind an existing host proxy. Keep the loopback binding.
+services:
+  ota-server:
+    environment:
+      MCP_MODE: ${MCP_MODE:-off}
+      MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:?Set the exact private HTTPS /mcp URL}
+      MCP_ISSUER: ${MCP_ISSUER:?Set the trusted OAuth issuer}
+      MCP_JWKS_URL: ${MCP_JWKS_URL:?Set the trusted HTTPS JWKS URL}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      MCP_POLICY_FILE: /mcp-config/policy.json
+    volumes:
+      - type: bind
+        source: ${MCP_CONFIG_DIR:?Set the policy directory}
+        target: /mcp-config
+        read_only: true
+        bind:
+          create_host_path: false

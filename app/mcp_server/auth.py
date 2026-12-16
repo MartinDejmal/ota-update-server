@@ -144,12 +144,13 @@ class Auth:
     def _unauthorized(self) -> APIError:
         return APIError(401, "invalid_token", headers={"WWW-Authenticate": self.challenge()})
 
-    async def _key(self, kid: str) -> jwt.PyJWK:
+    async def verification_keys(self, kid: str | None = None) -> dict[str, jwt.PyJWK]:
+        """Resolve trusted keys, allowing a cold preflight without a user token."""
         async with asyncio.timeout(6):
             async with self._lock:
                 now = time.monotonic()
-                if now < self._expires and kid in self._keys:
-                    return self._keys[kid]
+                if now < self._expires and (kid is None or kid in self._keys):
+                    return self._keys
                 if now - self._last_attempt < JWKS_REFRESH_INTERVAL:
                     raise self._unauthorized()
                 self._last_attempt = now
@@ -185,11 +186,13 @@ class Auth:
                     if key.key.key_size < 2048:
                         raise ValueError("RSA key too small")
                     keys[key_id] = key
+                if not keys:
+                    raise ValueError("No compatible verification keys")
                 self._keys = keys
                 self._expires = time.monotonic() + JWKS_TTL
-                if kid not in keys:
+                if kid is not None and kid not in keys:
                     raise self._unauthorized()
-                return keys[kid]
+                return keys
 
     async def authenticate(self, authorization: str) -> Principal:
         try:
@@ -209,7 +212,7 @@ class Auth:
                 or "crit" in header
             ):
                 raise self._unauthorized()
-            key = await self._key(header["kid"])
+            key = (await self.verification_keys(header["kid"]))[header["kid"]]
             claims = jwt.decode(
                 token,
                 key.key,

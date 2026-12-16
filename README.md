@@ -6,6 +6,8 @@ Zařízení při probuzení kontaktuje server přes HTTPS, oznámí běžící f
 
 Server má databázové migrace, přihlášení správce, audit a Docker provoz. Správcovské API umožňuje nahrát firmware, registrovat stanici, spravovat její token a přiřadit vydání. Stanice při check-inu získá případnou nabídku, zahájí pokus a stáhne přidělený obraz. Po restartu hlásí výsledek. Server odděleně eviduje průběh přenosu a potvrzení instalace. Podrobnosti popisuje [API v1](docs/api.md).
 
+Soukromé MCP je standardně vypnuté. Viz [aktivace a nouzové vypnutí](docs/mcp-operations.md), [přejímka a pilot s Codexem](docs/mcp-acceptance.md) a [měření zátěže](docs/mcp-load.md).
+
 ## Spuštění v Dockeru
 
 Pro nasazení na virtualbin s NASem RUBIK použijte [pokyny pro Soptíka](docs/virtualbin-rubik.md). SQLite v režimu WAL vyžaduje lokální souborový systém.

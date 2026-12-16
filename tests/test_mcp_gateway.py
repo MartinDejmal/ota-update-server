@@ -1,6 +1,8 @@
 """Gateway contract on the real application, including an isolated TLS client pilot."""
 
 import asyncio
+import base64
+import hashlib
 import json
 import os
 import socket
@@ -19,17 +21,24 @@ import mcp
 import pytest
 import trustme
 import uvicorn
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from firmware_fixture import image_bytes
 from mcp.client.streamable_http import streamable_http_client
+from playwright.sync_api import expect, sync_playwright
+from test_checkin import payload
 
 from app.config import Settings
+from app.db import Database
 from app.db.models import Deployment
 from app.main import create_app
 from app.mcp_server import reads
 from app.mcp_server.auth import Auth
 from app.mcp_server.context import READ_SCOPES, Principal
+from app.security.admin_commands import create_admin
 from app.traffic import MCP_PATHS
 
 BASE = "https://ota.test"
@@ -301,11 +310,18 @@ def test_tls_client(tmp_path, monkeypatch, station):
         )
 
         async def run():
+            async def record_sdk(request):
+                version = request.headers.get("mcp-protocol-version")
+                if version:
+                    sdk_versions.add(version)
+
+            sdk_versions = set()
             async with (
                 httpx2.AsyncClient(
                     verify=ssl.create_default_context(),
                     trust_env=False,
                     headers={"Authorization": "Bearer " + token},
+                    event_hooks={"request": [record_sdk]},
                 ) as http,
                 mcp.Client(streamable_http_client(url + "/mcp", http_client=http)) as sdk,
             ):
@@ -325,6 +341,8 @@ def test_tls_client(tmp_path, monkeypatch, station):
                     assert result.structured_content == json.loads(result.content[0].text)
                     if tool.name == "ota_device_history":
                         assert len(result.structured_content["items"]) >= 2
+                assert sdk_versions
+                print("SDK MCP", sorted(sdk_versions), "9 read calls OK")
 
         with serve(mock, issuer, tmp_path), serve(create_app(settings), sock, tmp_path):
             with httpx.Client(verify=ssl.create_default_context(), trust_env=False) as http:
@@ -332,12 +350,21 @@ def test_tls_client(tmp_path, monkeypatch, station):
                 assert http.post(url + "/mcp", json=rpc()).status_code == 401
             asyncio.run(run())
             if os.environ.get("OTA_TEST_CODEX") == "1":
-                codex_probe(tmp_path, url, token, device_id)
+                with codex_client(tmp_path, url, token) as (inventory, call):
+                    assert "ota_deployment_create" not in inventory
+                    assert call("ota_devices_list", {})["items"][0]["id"] == device_id
+        if os.environ.get("OTA_TEST_CODEX") == "1":
+            with socket.socket() as proposals, socket.socket() as keys_server:
+                proposals.bind(("127.0.0.1", 0))
+                keys_server.bind(("127.0.0.1", 0))
+                with serve(mock, keys_server, tmp_path):
+                    codex_acceptance(tmp_path, proposals, keys_server, key, monkeypatch)
 
 
-def codex_probe(directory, url, token, device_id):
+@contextmanager
+def codex_client(directory, url, token):
     """Optional real agent client with temporary configuration and no model turn."""
-    home = directory / "codex"
+    home = directory / ("codex-" + str(uuid4()))
     home.mkdir()
     (home / "config.toml").write_text(
         f'[mcp_servers.pilot]\nurl="{url}/mcp"\nbearer_token_env_var="OTA_TEST_TOKEN"\n'
@@ -357,6 +384,7 @@ def codex_probe(directory, url, token, device_id):
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
+        encoding="utf-8",
     ) as process:
 
         def rpc_call(method, params, identifier=None):
@@ -372,7 +400,7 @@ def codex_probe(directory, url, token, device_id):
                         return reply["result"]
                 raise RuntimeError("Codex client exited")
 
-        timer = threading.Timer(40, process.kill)
+        timer = threading.Timer(90, process.kill)
         timer.start()
         try:
             rpc_call("initialize", {"clientInfo": {"name": "ota_test", "version": "1"}}, 1)
@@ -384,18 +412,26 @@ def codex_probe(directory, url, token, device_id):
                 {"ephemeral": True, "sandbox": "read-only", "approvalPolicy": "never"},
                 3,
             )
-            result = rpc_call(
-                "mcpServer/tool/call",
-                {
-                    "threadId": thread["thread"]["id"],
-                    "server": "pilot",
-                    "tool": "ota_devices_list",
-                    "arguments": {},
-                },
-                4,
-            )
-            assert not result["isError"]
-            assert result["structuredContent"]["items"][0]["id"] == device_id
+            next_id = 4
+
+            def call(name, arguments):
+                nonlocal next_id
+                next_id += 1
+                result = rpc_call(
+                    "mcpServer/tool/call",
+                    {
+                        "threadId": thread["thread"]["id"],
+                        "server": "pilot",
+                        "tool": name,
+                        "arguments": arguments,
+                    },
+                    next_id,
+                )
+                assert not result["isError"], name
+                assert token not in json.dumps(result)
+                return result["structuredContent"]
+
+            yield str(inventory), call
         finally:
             process.stdin.close()
             try:
@@ -404,3 +440,191 @@ def codex_probe(directory, url, token, device_id):
                 timer.cancel()
                 if process.poll() is None:
                     process.kill()
+
+
+def codex_acceptance(directory, sock, issuer, key, monkeypatch):
+    """Use a separate empty OTA instance, isolated Codex profile and pinned browser key."""
+    url = f"https://127.0.0.1:{sock.getsockname()[1]}"
+    idp = f"https://127.0.0.1:{issuer.getsockname()[1]}"
+    inbox = directory / "inbox"
+    inbox.mkdir()
+    monkeypatch.setattr(
+        "app.firmware.inbox._trusted_readonly", lambda path, descriptor=None: path == inbox
+    )
+    settings = config(directory, url).model_copy(
+        update={
+            "mcp_mode": "propose",
+            "mcp_issuer": idp,
+            "mcp_jwks_url": idp + "/keys",
+            "mcp_inbox_dir": inbox,
+        }
+    )
+    scopes = [
+        "ota:devices:read",
+        "ota:devices:create",
+        "ota:releases:read",
+        "ota:releases:import",
+        "ota:deployments:read",
+        "ota:deployments:create",
+        "ota:history:read",
+    ]
+    settings.mcp_policy_file.write_text(
+        json.dumps(
+            {
+                "clients": {
+                    "pilot": {
+                        "subjects": ["operator"],
+                        "scopes": scopes,
+                        "products": ["sen66"],
+                        "device_ids": "*",
+                    }
+                }
+            }
+        )
+    )
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "sub": "operator",
+            "client_id": "pilot",
+            "aud": url + "/mcp",
+            "iss": idp,
+            "scope": " ".join(scopes),
+            "iat": now,
+            "exp": now + 180,
+        },
+        key,
+        algorithm="RS256",
+        headers={"kid": "test", "typ": "at+jwt"},
+    )
+    db = Database(settings)
+    db.upgrade()
+    create_admin(db, "admin", "isolated-approval-test")
+    db.dispose()
+    cert = x509.load_pem_x509_certificate((directory / "cert.pem").read_bytes())
+    spki = cert.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    pin = base64.b64encode(hashlib.sha256(spki).digest()).decode()
+    versions = set()
+    app = create_app(settings)
+
+    async def record_revision(scope, receive, send):
+        if scope["type"] == "http" and scope["path"] == "/mcp":
+            version = dict(scope["headers"]).get(b"mcp-protocol-version")
+            if version:
+                versions.add(version.decode())
+        await app(scope, receive, send)
+
+    with (
+        serve(record_revision, sock, directory),
+        codex_client(directory, url, token) as (inventory, call),
+        sync_playwright() as pw,
+    ):
+        assert "ota_deployment_create" in inventory and "ota_release_withdraw" not in inventory
+        browser = pw.chromium.launch(
+            channel=os.environ.get("OTA_BROWSER_CHANNEL"),
+            args=["--ignore-certificate-errors-spki-list=" + pin],
+        )
+        page = browser.new_page(base_url=url)
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.goto("/admin/login")
+        page.locator("[name=username]").fill("admin")
+        page.locator("[name=password]").fill("isolated-approval-test")
+        page.locator("form button").click()
+        page.wait_for_url(url + "/admin")
+
+        def approve(tool, args):
+            request = args | {"request_id": str(uuid4()), "reason": "Isolated acceptance"}
+            pending = call(tool, request)
+            assert pending["status"] == "pending"
+            change_id = pending["change_id"]
+            assert pending["review_url"] == url + "/admin/changes/" + change_id
+            page.goto(pending["review_url"])
+            page.locator('button[value="approve"]').click()
+            expect(page.locator("#change-status")).to_have_text("applied")
+            applied = call("ota_change_get", {"change_id": change_id})
+            assert applied["status"] == "applied"
+            print(tool, "pending -> web approval -> applied")
+            return applied["result"]["id"]
+
+        profile = {
+            "product": "sen66",
+            "hardware_revision": "r1",
+            "chip": "esp32",
+            "ota_layout": "ab",
+            "signing_profile": "test",
+        }
+        device = approve("ota_device_create", profile | {"name": "lab"})
+        page.get_by_role("link", name="Výsledná stanice:").click()
+        page.locator("#rotate-token").click()
+        credential = page.locator("[data-token]").inner_text()
+        with httpx.Client(
+            base_url=url,
+            verify=ssl.create_default_context(),
+            trust_env=False,
+            headers={"Authorization": "Bearer " + credential},
+        ) as station:
+            assert station.post("/api/v1/check-in", json=payload()).json()["ota"] is None
+            data = image_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            artifact = str(uuid4())
+            part = inbox / "build.part"
+            part.write_bytes(data)
+            part.rename(inbox / (artifact + ".bin"))
+            release = approve(
+                "ota_release_import",
+                {
+                    "artifact_id": artifact,
+                    "expected_sha256": digest,
+                    "expected_size": len(data),
+                    "metadata": profile | {"build": 2, "version": "1.0"},
+                },
+            )
+            pair = {"device_id": device, "release_id": release}
+            assert call("ota_deployment_check", pair)["allowed"]
+            deployment = approve("ota_deployment_create", pair)
+            query = {"deployment_id": deployment}
+            assert call("ota_deployment_get", query)["result_state"] == "pending"
+            body = payload()
+            offer = station.post("/api/v1/check-in", json=body).json()["ota"]
+            attempt = str(uuid4())
+            assert (
+                station.post(
+                    "/api/v1/attempts",
+                    json={
+                        "attempt_id": attempt,
+                        "offer_id": offer["offer_id"],
+                        "from_firmware": body["firmware"],
+                    },
+                ).status_code
+                == 201
+            )
+            assert offer["url"].startswith(url + "/")
+            binary = station.get(offer["url"], params={"attempt_id": attempt})
+            assert hashlib.sha256(binary.content).hexdigest() == digest == offer["sha256"]
+            target = {k: offer[k] for k in ("build", "version", "sha256")}
+            for sequence, status in enumerate(("image_verified", "confirmed"), 1):
+                running = target if status == "confirmed" else body["firmware"]
+                event = {
+                    "attempt_id": attempt,
+                    "event_id": str(uuid4()),
+                    "sequence": sequence,
+                    "status": status,
+                    "running_firmware": running,
+                }
+                report = payload() | {"firmware": running, "events": [event]}
+                assert station.post("/api/v1/check-in", json=report).json()[
+                    "accepted_event_ids"
+                ] == [event["event_id"]]
+                detail = call("ota_deployment_get", query)
+                assert detail["result_state"] == status
+                assert bool(detail["confirmed_at"]) == (status == "confirmed")
+            history = call("ota_device_history", query | {"device_id": device})
+            assert any(row["status"] == "confirmed" for row in history["items"])
+            assert credential not in json.dumps(history)
+            assert versions
+            print(
+                "Codex MCP", sorted(versions), "SHA-256 OK, image_verified -> confirmed, history OK"
+            )
+        browser.close()

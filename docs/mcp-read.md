@@ -26,7 +26,7 @@ token a založí databázi s jednou stanicí, vydáním a přiřazením. Ověř�
 metadata, výzvu 401, seznam nástrojů, všech devět volání SDK a shodu textu s
 `structuredContent`. Volitelně spustí `codex app-server` s dočasným CODEX_HOME
 a předá mu token prostředím. Ověří nabídku nástrojů a ID stanice vrácené
-voláním `ota_devices_list`. Neodesílá prompt modelu.
+voláním `ota_devices_list`. V další instanci ověří [návrhy a schválení až po potvrzení instalace](mcp-acceptance.md). Neodesílá prompt modelu.
 
 Lokálně ověřeno 16. 12. 2026 s Pythonem 3.12.12, mcp 2.3.0, PyJWT 2.15.1
 a Codex CLI 0.177.3. [Test transportu](../tests/test_mcp_transport.py)
@@ -51,9 +51,7 @@ MCP_POLICY_FILE=/run/ota/policy.json
 ```
 
 Do procesu předej všechny hodnoty přímo. Základní compose.yaml je do kontejneru
-automaticky nepřenáší. Pro pilot přidej do soukromého override pod
-`services.ota-server` položky `environment` a read-only mount souboru politiky
-čitelný UID 10001. Před startem zkontroluj `docker compose config`.
+automaticky nepřenáší. Pro pilot použij [Compose overlay a preflight](mcp-operations.md).
 Při změně politiky službu znovu spusť. Neplatný soubor při zapnutém modulu
 zabrání startu. Vypnutí vyžaduje nastavit off a znovu vytvořit kontejner.
 
@@ -62,7 +60,7 @@ pouze přesné cesty `/mcp` a `/.well-known/oauth-protected-resource/mcp`.
 Zachovej Host včetně případného explicitního portu, původní Origin, hlavičky
 MCP a Authorization. Vypni záznam těl, query a citlivých hlaviček. Zajisti
 ověřené HTTPS do IdP pro načítání klíčů. Síť Dockeru musí umožnit DNS a odchozí
-spojení k JWKS. Vzorová konfigurace Caddy sama tyto podmínky nezajišťuje.
+spojení k JWKS. Privátní host Caddy vyžaduje `compose.mcp.yaml` nad `compose.caddy.yaml`.
 Nativní klient smí vynechat Origin. Příchozí Origin musí přesně odpovídat
 některé z čárkou oddělených HTTPS adres bez cesty. Prázdný seznam nepovolí
 žádný přítomný Origin. Aplikace nepovoluje obecný přístup přes CORS.
