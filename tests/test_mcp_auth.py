@@ -1,7 +1,9 @@
 """Synthetic OAuth access tokens never represent a production identity."""
 
 import asyncio
+import hashlib
 import json
+import secrets
 import time
 
 import httpx
@@ -390,3 +392,105 @@ def test_preflight_sanitizes_invalid_policy(settings, monkeypatch, capsys):
         preflight.run()
     output = capsys.readouterr()
     assert "secret-canary" not in str(error.value) + output.out + output.err
+
+
+def bearer_config(settings, **fields):
+    token = "mcp_" + secrets.token_hex(32)
+    policy = json.loads(settings.mcp_policy_file.read_text())
+    policy["clients"]["pilot"].update(bearer_sha256=hashlib.sha256(token.encode()).hexdigest())
+    policy["clients"]["pilot"].update(fields)
+    settings.mcp_policy_file.write_text(json.dumps(policy))
+    return Settings(
+        **(
+            settings.model_dump()
+            | {
+                "mcp_auth_mode": "bearer",
+                "mcp_issuer": "",
+                "mcp_jwks_url": "",
+                "public_base_url": "https://devices.test",
+            }
+        )
+    ), token
+
+
+def test_bearer_preflight_read_and_revocation(settings, signing_key, monkeypatch):
+    from app.mcp_server import preflight
+
+    async def unreachable(*args):
+        pytest.fail("unexpected JWKS fetch")
+
+    monkeypatch.setattr(Auth, "verification_keys", unreachable)
+    cfg, secret = bearer_config(settings, bearer_expires_at="2099-01-01T00:00:00Z")
+
+    async def run():
+        await preflight.check(cfg)
+        auth = Auth(cfg)
+        try:
+            principal = await auth.authenticate("bEaReR " + secret)
+            assert principal.client_id == "pilot" and principal.subject == "operator"
+            assert principal.products == {"sen66"} and principal.device_ids == {"device-1"}
+            assert principal.scopes == {"ota:devices:read"}
+            assert principal.expires_at.year == 2099
+            for value in (
+                "",
+                "Basic " + secret,
+                "Bearer  " + secret,
+                "Bearer " + token(signing_key),
+                "Bearer " + secret + " ",
+                "Bearer mcp_" + "0" * 64,
+            ):
+                with pytest.raises(APIError):
+                    await auth.authenticate(value)
+            cfg.mcp_policy_file.write_text('{"clients":{}}')
+            with pytest.raises(APIError):
+                await auth.authenticate("Bearer " + secret)
+        finally:
+            await auth.aclose()
+
+    asyncio.run(run())
+
+
+def test_bearer_expired(settings):
+    from app.mcp_server import preflight
+
+    cfg, secret = bearer_config(settings, bearer_expires_at="2020-01-01T00:00:00Z")
+    with pytest.raises(ValueError):
+        asyncio.run(preflight.check(cfg))
+
+    async def run():
+        auth = Auth(cfg)
+        try:
+            with pytest.raises(APIError):
+                await auth.authenticate("Bearer " + secret)
+        finally:
+            await auth.aclose()
+
+    asyncio.run(run())
+
+
+def test_bearer_exclusive_and_unambiguous(settings):
+    with pytest.raises(ValidationError):
+        Settings(**(settings.model_dump() | {"mcp_auth_mode": "bearer"}))
+    cfg, _ = bearer_config(settings)
+    with pytest.raises(ValueError):
+        Auth(settings)
+    policy = json.loads(cfg.mcp_policy_file.read_text())
+    policy["clients"]["second"] = policy["clients"]["pilot"]
+    cfg.mcp_policy_file.write_text(json.dumps(policy))
+    with pytest.raises(ValueError):
+        Auth(cfg)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"bearer_sha256": None},
+        {"bearer_sha256": "plaintext"},
+        {"subjects": ["alice", "bob"]},
+        {"bearer_expires_at": "2099-01-01T00:00:00"},
+    ],
+)
+def test_bearer_invalid_policy(settings, fields):
+    cfg, _ = bearer_config(settings, **fields)
+    with pytest.raises(ValueError):
+        Auth(cfg)

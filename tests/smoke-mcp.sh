@@ -4,6 +4,7 @@ export MSYS_NO_PATHCONV=1
 export COMPOSE_PROJECT_NAME="ota-mcp-${GITHUB_RUN_ID:-local}-$$-$RANDOM"
 export OTA_DOMAIN=ota.localhost PUBLIC_BASE_URL=https://ota.localhost
 export MCP_DOMAIN=mcp.localhost MCP_RESOURCE_URL=https://mcp.localhost/mcp
+export MCP_AUTH_MODE=oauth
 export MCP_ISSUER=https://issuer.localhost MCP_JWKS_URL=https://issuer.localhost/jwks.json
 export MCP_ALLOWED_ORIGINS=https://mcp.localhost MCP_MODE=off
 export MCP_CONFIG_DIR=. MCP_INBOX_DIR=.
@@ -59,6 +60,13 @@ export MCP_MODE=off
 capture_logs
 compose up --detach --wait issuer caddy ota-server
 probe off
+capture_logs
+compose stop issuer
+probe prepare-bearer
+export MCP_MODE=read MCP_AUTH_MODE=bearer MCP_ISSUER= MCP_JWKS_URL=
+compose up --detach --wait --force-recreate ota-server
+compose exec -T ota-server ota-server mcp-preflight
+probe bearer
 compose stop ota-server caddy issuer
 capture_logs
 probe check-logs <"$log_file"

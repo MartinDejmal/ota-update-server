@@ -33,12 +33,18 @@ class Settings(BaseSettings):
     admin_login_limit: int = Field(default=5, gt=0)
     admin_login_window_seconds: int = Field(default=300, gt=0)
     mcp_mode: Literal["off", "read", "propose"] = "off"
+    mcp_auth_mode: Literal["oauth", "bearer"] = "oauth"
     mcp_resource_url: str | None = None
     mcp_issuer: str | None = None
     mcp_jwks_url: str | None = None
     mcp_allowed_origins: str = ""
     mcp_policy_file: Path | None = None
     mcp_inbox_dir: Path | None = None
+
+    @field_validator("mcp_issuer", "mcp_jwks_url", mode="before")
+    @classmethod
+    def empty_oauth_setting(cls, value: object) -> object:
+        return None if value == "" else value
 
     @field_validator("mcp_resource_url", "mcp_issuer", "mcp_jwks_url")
     @classmethod
@@ -63,10 +69,14 @@ class Settings(BaseSettings):
     def mcp_configuration(self) -> "Settings":
         if self.mcp_resource_url and urlsplit(self.mcp_resource_url).path != "/mcp":
             raise ValueError("MCP_RESOURCE_URL must use the exact /mcp path")
-        if self.mcp_mode != "off" and not all(
-            (self.mcp_resource_url, self.mcp_issuer, self.mcp_jwks_url, self.mcp_policy_file)
-        ):
-            raise ValueError("Enabled MCP requires resource, issuer, JWKS and policy settings")
+        if self.mcp_mode != "off":
+            if not self.mcp_resource_url or not self.mcp_policy_file:
+                raise ValueError("Enabled MCP requires resource and policy settings")
+            if self.mcp_auth_mode == "oauth":
+                if not self.mcp_issuer or not self.mcp_jwks_url:
+                    raise ValueError("MCP OAuth requires issuer and JWKS")
+            elif self.mcp_issuer or self.mcp_jwks_url:
+                raise ValueError("Unset issuer and JWKS for static bearer authentication")
         return self
 
     @field_validator("public_base_url")

@@ -54,6 +54,8 @@ bez ztráty kontaktů. Kapacitu virtualbinu je nutné změřit na místě.
 
 ## Codex a fyzický pilot
 
+Pro klienta bez externí identity použij [postup se statickým tokenem](mcp-bearer.md) a pokračuj bodem 2.
+
 1. Po [přípravě serveru](mcp-operations.md) vlož do soukromého config.toml
    klienta následující sekci se skutečnou privátní URL. Do prostředí procesu
    dodej přes správce tajemství krátkodobý uživatelský token. Nevkládej ho do

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -583,3 +584,76 @@ def test_full_catalog_fits_gateway_budget(releases):
     assert {t["name"] for t in tools} == reads.TOOLS.keys() | changes.TOOLS.keys()
     assert len(response.content) <= MCP_RESPONSE_LIMIT
     print(f"tools/list: {len(tools)} tools, {len(response.content)} bytes")
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_static_bearer_approval(tmp_path, rotate, caplog):
+    policy = tmp_path / "policy.json"
+
+    def issue():
+        token = "mcp_" + secrets.token_hex(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        policy.write_text(
+            json.dumps(
+                {
+                    "clients": {
+                        "cli": {
+                            "subjects": ["owner"],
+                            "products": ["sen66"],
+                            "device_ids": [],
+                            "scopes": SCOPES[:2],
+                            "bearer_sha256": digest,
+                        }
+                    }
+                }
+            )
+        )
+        return token, digest
+
+    token, digest = issue()
+    settings = Settings(
+        public_base_url=BASE,
+        data_dir=tmp_path / "data",
+        mcp_mode="propose",
+        mcp_auth_mode="bearer",
+        mcp_resource_url=BASE + "/mcp",
+        mcp_policy_file=policy,
+    )
+    db = Database(settings)
+    db.upgrade()
+    create_admin(db, "admin", "temporary-password")
+    with TestClient(create_app(settings), base_url=BASE) as client:
+        headers = {
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-06-18",
+        }
+        message = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "ota_device_create",
+                "arguments": BODY | {"request_id": str(uuid4())},
+            },
+        }
+        assert client.get("/.well-known/oauth-protected-resource/mcp").status_code == 404
+        denied = client.post("/mcp", json=message)
+        assert denied.status_code == 401
+        assert denied.headers["www-authenticate"] == 'Bearer realm="mcp"'
+        response = client.post("/mcp", headers=headers, json=message)
+        change = value(response)
+        assert change["status"] == "pending"
+        if rotate:
+            issue()
+            assert client.post("/mcp", headers=headers, json=message).status_code == 401
+        result = approve(client, change["change_id"])
+        assert result.status_code == (409 if rotate else 200)
+        with db.session() as session:
+            assert session.get(MCPChange, change["change_id"]).status == (
+                "stale" if rotate else "applied"
+            )
+            assert (session.scalar(select(Device)) is None) == rotate
+        for sensitive in (token, digest):
+            assert sensitive not in caplog.text + response.text + result.text
+    db.dispose()

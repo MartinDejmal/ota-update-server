@@ -7,6 +7,14 @@ SQLite, WAL a firmware patří na lokální volume `ota-prod_ota-data`. Na RUBIK
 NFS ukládej jen hotové offline zálohy. Zachovej stávající projekt a ověř skutečný
 mount v běžícím kontejneru před změnou.
 
+## Volba autentizace
+
+Výchozí `MCP_AUTH_MODE=oauth` používá IdP a JWKS. Pro provoz bez IdP postupuj
+podle [statických Bearer tokenů](mcp-bearer.md). V tom případě vynech konfiguraci
+IdP a jeho síťových závislostí, v preflightu se klíče nestahují a discovery
+vrací 404 i z VPN. Při incidentu odstraň otisk z politiky. Síťová izolace,
+zálohy, schvalování, kontrola OTA i postup vypnutí platí pro oba režimy.
+
 ## Síť a identita
 
 1. Na virtualbinu ponech stávající proxy před `127.0.0.1:8000`. Na veřejném OTA

@@ -1,8 +1,11 @@
-"""Explicit OAuth resource identity, bounded JWKS verification and local policy."""
+"""Exclusive OAuth or static bearer authentication with local policy."""
 
 import asyncio
+import hashlib
+import hmac
 import json
 import math
+import re
 import ssl
 import time
 from datetime import UTC, datetime
@@ -12,7 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import jwt
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.config import Settings
 from app.errors import APIError
@@ -26,6 +29,8 @@ TOKEN_MAX_BYTES = 16384
 
 class ClientPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    bearer_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", repr=False)
+    bearer_expires_at: AwareDatetime | None = None
     subjects: list[str]
     scopes: list[str]
     products: list[str] | str
@@ -54,7 +59,7 @@ class Policy(BaseModel):
     clients: dict[str, ClientPolicy]
 
 
-def _read_policy(path: Path | None) -> Policy:
+def _read_policy(path: Path | None, mode: str) -> Policy:
     if path is None:
         raise ValueError("MCP policy file is required")
     try:
@@ -62,15 +67,25 @@ def _read_policy(path: Path | None) -> Policy:
             contents = source.read(1048577)
         if len(contents) > 1048576:
             raise ValueError("MCP policy file exceeds size limit")
-        return Policy.model_validate_json(contents)
-    except (OSError, ValidationError) as exc:
-        raise ValueError("MCP policy file is missing or invalid") from exc
+        policy = Policy.model_validate_json(contents)
+    except (OSError, ValidationError):
+        raise ValueError("MCP policy file is missing or invalid") from None
+    seen: set[str] = set()
+    for name, client in policy.clients.items():
+        digest = client.bearer_sha256
+        if mode == "bearer":
+            if not name.strip() or not digest or digest in seen or len(client.subjects) != 1:
+                raise ValueError("Each bearer client needs one subject and a unique token hash")
+            seen.add(digest)
+        elif digest is not None or client.bearer_expires_at is not None:
+            raise ValueError("Bearer credentials require bearer mode")
+    return policy
 
 
 class Auth:
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.policy = _read_policy(settings.mcp_policy_file)
+        self.policy = _read_policy(settings.mcp_policy_file, settings.mcp_auth_mode)
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(5.0),
             follow_redirects=False,
@@ -99,14 +114,36 @@ class Auth:
         *,
         refresh: bool = False,
     ) -> Principal | None:
-        source = _read_policy(self.settings.mcp_policy_file) if refresh else self.policy
+        source = (
+            _read_policy(self.settings.mcp_policy_file, self.settings.mcp_auth_mode)
+            if refresh
+            else self.policy
+        )
+        return self._identity(source, subject, client_id, scopes, expires_at)
+
+    def _identity(
+        self,
+        source: Policy,
+        subject: str,
+        client_id: str,
+        scopes: frozenset[str],
+        expires_at: datetime | None,
+    ) -> Principal | None:
         policy = source.clients.get(client_id)
         if policy is None or subject not in policy.subjects:
             return None
+        issuer = self.settings.mcp_issuer or ""
+        if self.settings.mcp_auth_mode == "bearer":
+            expires_at = policy.bearer_expires_at
+            if expires_at is not None and expires_at <= datetime.now(UTC):
+                return None
+            # Bind pending approvals to this credential and resource, even after rotation.
+            binding = f"{self.settings.mcp_resource_url}:{policy.bearer_sha256}"
+            issuer = "local:" + hashlib.sha256(binding.encode()).hexdigest()
         return Principal(
             subject=subject,
             client_id=client_id,
-            issuer=self.settings.mcp_issuer or "",
+            issuer=issuer,
             scopes=scopes.intersection(policy.scopes, self.scopes),
             products=None if policy.products == "*" else frozenset(policy.products),
             device_ids=None if policy.device_ids == "*" else frozenset(policy.device_ids),
@@ -122,9 +159,14 @@ class Auth:
         }
 
     def challenge(self, scope: str | None = None) -> str:
-        resource = urlsplit(self.settings.mcp_resource_url or "")
-        metadata = f"{resource.scheme}://{resource.netloc}/.well-known/oauth-protected-resource/mcp"
-        result = f'Bearer resource_metadata="{metadata}"'
+        if self.settings.mcp_auth_mode == "bearer":
+            result = 'Bearer realm="mcp"'
+        else:
+            resource = urlsplit(self.settings.mcp_resource_url or "")
+            metadata = (
+                f"{resource.scheme}://{resource.netloc}/.well-known/oauth-protected-resource/mcp"
+            )
+            result = f'Bearer resource_metadata="{metadata}"'
         if scope is not None:
             # Only known server scopes can be placed in a response header.
             scopes = sorted(set(scope.split()) & self.scopes)
@@ -194,6 +236,16 @@ class Auth:
                     raise self._unauthorized()
                 return keys
 
+    def _bearer(self, digest: str) -> Principal:
+        # Read once for both verification and grants, including revocations in read mode.
+        source = _read_policy(self.settings.mcp_policy_file, "bearer")
+        for client_id, policy in source.clients.items():
+            if hmac.compare_digest(digest, policy.bearer_sha256 or ""):
+                identity = self._identity(source, policy.subjects[0], client_id, self.scopes, None)
+                if identity is not None:
+                    return identity
+        raise self._unauthorized()
+
     async def authenticate(self, authorization: str) -> Principal:
         try:
             if self.settings.mcp_mode == "off" or len(authorization) > TOKEN_MAX_BYTES:
@@ -202,6 +254,11 @@ class Auth:
             if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1]:
                 raise self._unauthorized()
             token = parts[1]
+            if self.settings.mcp_auth_mode == "bearer":
+                if not re.fullmatch(r"mcp_[0-9a-f]{64}", token):
+                    raise self._unauthorized()
+                digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+                return await asyncio.to_thread(self._bearer, digest)
             header = jwt.get_unverified_header(token)
             if (
                 header.get("alg") != "RS256"

@@ -108,6 +108,8 @@ class MCPGateway:
             ):
                 raise APIError(403, "forbidden")
             if scope["path"] == MCP_PATHS[1]:
+                if state.settings.mcp_auth_mode == "bearer":
+                    raise APIError(404, "not_found")
                 if scope["method"] != "GET":
                     raise APIError(405, "method_not_allowed", headers={"Allow": "GET"})
                 await JSONResponse(auth.metadata())(scope, receive, send)
