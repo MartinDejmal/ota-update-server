@@ -635,6 +635,43 @@ def audit(restored=False):
     )
 
 
+def prepare_bearer():
+    state = load()
+    credential = "mcp_" + secrets.token_hex(32)
+    digest = hashlib.sha256(credential.encode()).hexdigest()
+    state["static"] = credential
+    state["secrets"].extend([credential, digest])
+    save(state)
+    policy = {
+        "subjects": ["pilot"],
+        "products": ["sen66"],
+        "device_ids": [],
+        "scopes": ["ota:devices:read"],
+        "bearer_sha256": digest,
+    }
+    (ROOT / "policy.json").write_text(json.dumps({"clients": {"local": policy}}))
+
+
+def test_bearer():
+    state = load()
+    with client() as web:
+        assert (
+            web.get(
+                RESOURCE.removesuffix("/mcp") + "/.well-known/oauth-protected-resource/mcp"
+            ).status_code
+            == 404
+        )
+        assert rpc(web, state["foreign_token"]).status_code == 401
+        assert rpc(web, state["static"], name="ota_releases_list").status_code == 403
+        response = rpc(web, state["static"], name="ota_devices_list")
+        assert (
+            response.status_code == 200
+            and not response.json()["result"]["structuredContent"]["items"]
+        )
+        clean(response.text)
+    print("Static bearer without issuer, filtered tools and device isolation OK")
+
+
 def main():
     sdk_logs = StringIO()
     sdk_handler = logging.StreamHandler(sdk_logs)
@@ -647,6 +684,10 @@ def main():
         print("Official MCP SDK", version("mcp"), "phase", phase)
     if phase == "prepare":
         prepare()
+    elif phase == "prepare-bearer":
+        prepare_bearer()
+    elif phase == "bearer":
+        test_bearer()
     elif phase == "seed":
         seed()
     elif phase in {"read", "propose"}:

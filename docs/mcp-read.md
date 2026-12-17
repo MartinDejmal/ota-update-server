@@ -37,6 +37,8 @@ při nasazení. Viz [průzkum klienta v etapě A](mcp-stage-a.md).
 
 ## Nastavení pro izolovaný pilot
 
+Pro [statický Bearer token](mcp-bearer.md) použij samostatný postup. Následující příklad popisuje výchozí OAuth.
+
 OTA server ověřuje přístupové tokeny vydané externím autorizačním serverem.
 Použij privátní HTTPS jméno pro MCP, oddělené od veřejného OTA hostu.
 Příklad prostředí aplikačního procesu předpokládá funkční [OTA instalaci](operations.md).

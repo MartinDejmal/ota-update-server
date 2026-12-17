@@ -239,7 +239,9 @@ def execute(name: str, arguments: dict, principal: Principal, state: Any, trace:
             return _response(change, now, base, principal)
     with write_transaction(state.database) as db:
         now = state.clock()
-        if principal.expires_at is None or principal.expires_at <= now:
+        if principal.expires_at is None and state.settings.mcp_auth_mode != "bearer":
+            raise APIError(403, "change_expired")
+        if principal.expires_at is not None and principal.expires_at <= now:
             raise APIError(403, "change_expired")
         change = changes.propose(
             db,

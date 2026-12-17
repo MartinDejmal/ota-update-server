@@ -6,7 +6,7 @@ Zařízení při probuzení kontaktuje server přes HTTPS, oznámí běžící f
 
 Server má databázové migrace, přihlášení správce, audit a Docker provoz. Správcovské API umožňuje nahrát firmware, registrovat stanici, spravovat její token a přiřadit vydání. Stanice při check-inu získá případnou nabídku, zahájí pokus a stáhne přidělený obraz. Po restartu hlásí výsledek. Server odděleně eviduje průběh přenosu a potvrzení instalace. Podrobnosti popisuje [API v1](docs/api.md).
 
-Soukromé MCP je standardně vypnuté. Viz [aktivace a nouzové vypnutí](docs/mcp-operations.md), [přejímka a pilot s Codexem](docs/mcp-acceptance.md) a [měření zátěže](docs/mcp-load.md).
+Soukromé MCP je standardně vypnuté. Po zapnutí lze použít OAuth nebo [statický Bearer token bez IdP](docs/mcp-bearer.md). Viz [aktivace a nouzové vypnutí](docs/mcp-operations.md), [přejímka a pilot s Codexem](docs/mcp-acceptance.md) a [měření zátěže](docs/mcp-load.md).
 
 ## Spuštění v Dockeru
 

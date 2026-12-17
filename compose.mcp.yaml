@@ -4,8 +4,9 @@ services:
     environment:
       MCP_MODE: ${MCP_MODE:-off}
       MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:?Set the exact private HTTPS /mcp URL}
-      MCP_ISSUER: ${MCP_ISSUER:?Set the trusted OAuth issuer}
-      MCP_JWKS_URL: ${MCP_JWKS_URL:?Set the trusted HTTPS JWKS URL}
+      MCP_AUTH_MODE: ${MCP_AUTH_MODE:-oauth}
+      MCP_ISSUER: ${MCP_ISSUER:-}
+      MCP_JWKS_URL: ${MCP_JWKS_URL:-}
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       MCP_POLICY_FILE: /mcp-config/policy.json
     volumes:

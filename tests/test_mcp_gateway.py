@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import os
+import secrets
 import socket
 import ssl
 import subprocess
@@ -354,6 +355,34 @@ def test_tls_client(tmp_path, monkeypatch, station):
                     assert "ota_deployment_create" not in inventory
                     assert call("ota_devices_list", {})["items"][0]["id"] == device_id
         if os.environ.get("OTA_TEST_CODEX") == "1":
+            # No issuer is running here. Exercise Codex's preconfigured Bearer transport.
+            with socket.socket() as local:
+                local.bind(("127.0.0.1", 0))
+                endpoint = f"https://127.0.0.1:{local.getsockname()[1]}"
+                secret = "mcp_" + secrets.token_hex(32)
+                policy = json.loads(settings.mcp_policy_file.read_text())
+                policy["clients"]["pilot"]["bearer_sha256"] = hashlib.sha256(
+                    secret.encode()
+                ).hexdigest()
+                settings.mcp_policy_file.write_text(json.dumps(policy))
+                static = Settings(
+                    **(
+                        settings.model_dump()
+                        | {
+                            "mcp_resource_url": endpoint + "/mcp",
+                            "mcp_auth_mode": "bearer",
+                            "mcp_issuer": None,
+                            "mcp_jwks_url": None,
+                        }
+                    )
+                )
+                with (
+                    serve(create_app(static), local, tmp_path),
+                    codex_client(tmp_path, endpoint, secret) as (inventory, call),
+                ):
+                    assert "ota_deployment_create" not in inventory
+                    assert call("ota_devices_list", {})["items"][0]["id"] == device_id
+                    print("Codex static bearer over TLS without IdP OK")
             with socket.socket() as proposals, socket.socket() as keys_server:
                 proposals.bind(("127.0.0.1", 0))
                 keys_server.bind(("127.0.0.1", 0))
